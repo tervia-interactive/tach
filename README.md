@@ -298,7 +298,7 @@ See [LICENSE](LICENSE) for details.
 3. Make your changes
 4. Run `make format` to format code
 5. Submit a pull request
-
+ 
 ## Resources
 
 - [OSDev Wiki](https://wiki.osdev.org/)
