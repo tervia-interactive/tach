@@ -137,6 +137,9 @@ ssize_t vfs_write(struct vnode* vn, const void* buf, size_t count, int64_t offse
 int vfs_poll(struct vnode* vnode);
 struct vnode* vfs_console(void);
 int vfs_register_memfile(const char* path, const void* data, size_t size);
+/* Like vfs_register_memfile, but owns a heap copy of `data`: the caller's
+ * buffer (bootloader/initrd memory) may be reused afterwards. */
+int vfs_register_memfile_copy(const char* path, const void* data, size_t size);
 int vfs_read_file(const char* path, const void** data, size_t* size);
 
 #endif /* _FS_VFS_H */

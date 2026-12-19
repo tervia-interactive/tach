@@ -5,6 +5,7 @@
 #include <fs/procfs.h>
 #include <fs/tmpfs.h>
 #include <hal/console.h>
+#include <mm/kheap.h>
 #include <drivers/block/blk.h>
 
 /* Os testes de host que linkam vfs.c sem a camada de bloco ficam sem discos:
@@ -695,6 +696,16 @@ int vfs_register_memfile(const char* path, const void* data, size_t size) {
     vnode->ops = &g_memfile_ops;
     vnode->refcount = 1;
     return 0;
+}
+
+int vfs_register_memfile_copy(const char* path, const void* data, size_t size) {
+    if (!path || path[0] != '/' || !data || !size) return -EINVAL;
+    void* copy = kmalloc(size);
+    if (!copy) return -ENOMEM;
+    memcpy(copy, data, size);
+    int result = vfs_register_memfile(path, copy, size);
+    if (result < 0) kfree(copy);
+    return result;
 }
 
 int vfs_read_file(const char* path, const void** data, size_t* size) {

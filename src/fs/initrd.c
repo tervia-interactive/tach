@@ -3,6 +3,9 @@
 #include <kernel/string.h>
 #include <fs/initrd.h>
 #include <fs/vfs.h>
+#ifndef TACH_HOST_TEST
+#include <kernel/klog.h>
+#endif
 
 struct tar_header {
     char name[100], mode[8], uid[8], gid[8], size[12], mtime[12];
@@ -62,7 +65,24 @@ int initrd_parse(void* address, size_t archive_size) {
             return -ENOEXEC;
         }
         if ((header->type == '0' || header->type == '\0') && size) {
-            int result = vfs_register_memfile(path, cursor + 512, size);
+#ifndef TACH_HOST_TEST
+            /* Every /bin and /sbin payload is an ELF executable. Flag one
+             * that is already corrupt at import time (truncated module or
+             * overlapping bootloader memory) instead of failing much later
+             * in execve with an opaque -ENOEXEC. */
+            const uint8_t* bytes = cursor + 512;
+            if (size >= 4 &&
+                (strncmp(path, "/bin/", 5) == 0 ||
+                 strncmp(path, "/sbin/", 6) == 0) &&
+                !(bytes[0] == 0x7f && bytes[1] == 'E' &&
+                  bytes[2] == 'L' && bytes[3] == 'F')) {
+                klog_warn("initrd", "%s is not an ELF file at import (%u bytes)",
+                          path, (unsigned)size);
+            }
+#endif
+            /* Copy: the VFS keeps these files for the whole boot, so it must
+             * not depend on bootloader-provided memory staying untouched. */
+            int result = vfs_register_memfile_copy(path, cursor + 512, size);
             if (result < 0) return result;
             imported++;
         }

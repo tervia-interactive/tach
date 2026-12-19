@@ -10,9 +10,11 @@
 #include <kernel/string.h>
 #include <fs/initrd.h>
 #include <fs/vfs.h>
+#include <mm/kheap.h>
 #include <mm/pmm.h>
 
-/* vfs.c pulls in the heap via devfs/tmpfs; these tests never allocate. */
+/* The initrd importer copies payloads into the kernel heap. */
+static uint8_t g_arena[512 * 1024] __attribute__((aligned(16)));
 void* pmm_alloc_pages(size_t count) { (void)count; return NULL; }
 void pmm_free_pages(void* pages, size_t count) { (void)pages; (void)count; }
 
@@ -67,6 +69,7 @@ int main(void) {
         size_t size = random_value() % 4 ? base_size :
                       (size_t)(random_value() % (base_size + 1));
 
+        kheap_init(g_arena, sizeof(g_arena));
         vfs_init();
         int result = initrd_parse(archive, size);
         if (result < 0 && result != -EINVAL && result != -ENOEXEC &&
@@ -78,6 +81,7 @@ int main(void) {
         size_t size = (size_t)(random_value() % sizeof(archive));
         for (size_t i = 0; i < size; i++)
             archive[i] = (uint8_t)random_value();
+        kheap_init(g_arena, sizeof(g_arena));
         vfs_init();
         int result = initrd_parse(archive, size);
         if (result < 0 && result != -EINVAL && result != -ENOEXEC &&
