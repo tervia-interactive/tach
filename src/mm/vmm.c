@@ -417,15 +417,14 @@ int vmm_handle_fault(uintptr_t address, int is_write) {
     }
 
     uintptr_t stack_limit = process->user_stack_top - PROCESS_USER_STACK_MAX;
-    if (page < process->user_stack_bottom && page >= stack_limit) {
-        /* A single fault may jump several pages down (a large stack frame),
-         * so map every page between the fault and the current bottom. */
-        for (uintptr_t grow = page; grow < process->user_stack_bottom;
-             grow += PAGE_SIZE) {
-            int result = vmm_map_allocated(process->mm, (void*)grow,
-                                           VMM_USER | VMM_WRITABLE, NULL);
-            if (result < 0) return result;
-        }
+    /* Grow the stack strictly one page at a time: a fault further below the
+     * current bottom is rejected instead of silently extending the stack
+     * over an unmapped gap. */
+    if (page < process->user_stack_bottom && page >= stack_limit &&
+        page + PAGE_SIZE == process->user_stack_bottom) {
+        int result = vmm_map_allocated(process->mm, (void*)page,
+                                       VMM_USER | VMM_WRITABLE, NULL);
+        if (result < 0) return result;
         process->user_stack_bottom = page;
         return 0;
     }
