@@ -45,6 +45,8 @@
 #include <drivers/video/fb.h>
 #include <drivers/input/virtio_input.h>
 #include <drivers/net/virtio_net.h>
+#include <hw/usb_core.h>
+#include <drivers/usb/xhci.h>
 #include <net/net.h>
 #include <term/tty.h>
 #include <term/vterm.h>
@@ -244,6 +246,45 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
         klog_info("virtio", "no virtio-net device");
     else
         (void)net_init();
+
+    /* Audio: virtio-sound PCM + mixer exposed as /dev/audio, /dev/mixer. */
+    {
+        extern int virtio_snd_init(void);
+        if (virtio_snd_init() <= 0)
+            klog_info("audio", "no virtio-sound device found");
+    }
+
+    /* USB: xHCI controller, then class drivers over the enumerated
+     * devices. MSC units register as block devices (partition scan and
+     * FAT32 mount above already picked everything by now, so the USB
+     * automount runs after this call). */
+    {
+        int usb_devices = xhci_pci_init();
+        if (usb_devices <= 0)
+            klog_info("usb", "no USB devices found");
+        else {
+            extern int msc_scan(void);
+            (void)msc_scan();
+            for (size_t i = 0; i < usb_device_count(); i++) {
+                struct usb_device* udev = usb_device_at(i);
+                if (!udev) continue;
+                if (udev->class_code == USB_CLASS_HID) {
+                    int r = hid_keyboard_init(udev);
+                    if (r < 0) (void)hid_mouse_init(udev);
+                }
+            }
+            /* a USB stick may carry a FAT32 volume: try to mount */
+            for (size_t i = 0; i < blk_count(); i++) {
+                struct blkdev* d = blk_get(i);
+                if (d && d->name[0] == 'u' && d->name[1] == 's') {
+                    if (fat32_vfs_mount(d, "/mnt") == 0)
+                        klog_info("fs", "fat32: %s mounted on /mnt",
+                                  d->name);
+                    break;
+                }
+            }
+        }
+    }
 
     klog_info("rtc", "cmos: registering real-time clock");
     rtc_cmos_init();

@@ -55,6 +55,9 @@ typedef long off_t;
 #define SYS_RECV 224
 #define SYS_SETPRIORITY 225
 #define SYS_GETPRIORITY 226
+#define SYS_DLOPEN  230
+#define SYS_DLSYM   231
+#define SYS_DLCLOSE 232
 
 /* Network socket ABI (include/net/net.h). */
 #define AF_INET 2

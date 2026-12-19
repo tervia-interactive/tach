@@ -80,3 +80,7 @@ void syscall_register(int num, syscall_handler_t handler);
 const char* syscall_name(int num);
 
 #endif /* _PROC_SYSCALL_H */
+
+#define SYS_DLOPEN  230
+#define SYS_DLSYM   231
+#define SYS_DLCLOSE 232
