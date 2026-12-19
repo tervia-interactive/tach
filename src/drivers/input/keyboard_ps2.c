@@ -34,6 +34,29 @@ static unsigned g_skip;      /* bytes still to swallow (Pause = E1 ...) */
 static char g_pending;
 static uint8_t g_down[16];   /* pressed state, one bit per base scancode */
 
+/* Injected input (virtio-input, USB HID later) shares the PS/2 read path. */
+#define KB_INJECT_SIZE 128
+static char g_inject[KB_INJECT_SIZE];
+static unsigned g_inject_head;
+static unsigned g_inject_tail;
+
+void keyboard_inject(char c) {
+    unsigned next = (g_inject_tail + 1) % KB_INJECT_SIZE;
+    if (next == g_inject_head) return; /* full: drop */
+    g_inject[g_inject_tail] = c;
+    g_inject_tail = next;
+}
+
+static bool kb_inject_available(void) {
+    return g_inject_head != g_inject_tail;
+}
+
+static char kb_inject_take(void) {
+    char c = g_inject[g_inject_head];
+    g_inject_head = (g_inject_head + 1) % KB_INJECT_SIZE;
+    return c;
+}
+
 static const char g_keymap[128] = {
     0, 27, '1', '2', '3', '4', '5', '6',
     '7', '8', '9', '0', '-', '=', '\b', '\t',
@@ -263,6 +286,7 @@ int keyboard_init(void) {
 }
 
 int keyboard_available(void) {
+    if (kb_inject_available()) return 1;
     if (!g_pending) {
         g_pending = keyboard_translate();
     }
@@ -271,6 +295,7 @@ int keyboard_available(void) {
 
 char keyboard_readchar(void) {
     while (!keyboard_available()) {}
+    if (kb_inject_available()) return kb_inject_take();
     char c = g_pending;
     g_pending = 0;
     return c;

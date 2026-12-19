@@ -23,6 +23,8 @@ int keyboard_ps2_init(void);
 
 /* Read next character from keyboard buffer */
 char keyboard_readchar(void);
+/* Queue a character from another input device (e.g. virtio-input). */
+void keyboard_inject(char c);
 
 /* Check whether a translated character is ready without blocking. */
 int keyboard_available(void);

@@ -12,6 +12,8 @@
 __attribute__((weak)) bool fb_console_available(void) { return false; }
 __attribute__((weak)) void fb_console_putchar(char c) { (void)c; }
 __attribute__((weak)) void fb_console_clear(void) { }
+__attribute__((weak)) void virtio_input_poll(void) { }
+
 #if (defined(__i386__) || defined(__x86_64__)) && !defined(TACH_HOST_TEST)
 #include <drivers/char/serial.h>
 #include <drivers/input/keyboard.h>
@@ -55,6 +57,7 @@ void hal_console_clear(void) {
 }
 
 int hal_console_input_available(void) {
+    virtio_input_poll();
     return serial_available() || keyboard_available();
 }
 
