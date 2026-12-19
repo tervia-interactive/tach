@@ -18,9 +18,11 @@
 #include <mm/pmm.h>
 #include <proc/process.h>
 #include <proc/syscall.h>
+#include <net/net.h>
+#include <drivers/video/fb.h>
 #include <fs/vfs.h>
 
-#define PROCFS_FILE_COUNT 7
+#define PROCFS_FILE_COUNT 9
 #define PROCFS_BUFFER_SIZE 2048
 
 static spinlock_t g_procfs_lock = SPINLOCK_INIT;
@@ -97,6 +99,38 @@ static void gen_syscalls(void) {
     }
 }
 
+static void net_put_hex2(uint8_t value) {
+    const char* digits = "0123456789abcdef";
+    procfs_putc(digits[value >> 4]);
+    procfs_putc(digits[value & 0x0Fu]);
+}
+
+static void gen_net(void) {
+    struct net_config* config = net_config_get();
+    char text[16];
+    pf("eth0: %s\n", net_format_ip(config->address, text, sizeof(text)));
+    pf("  mask    %s\n", net_format_ip(config->mask, text, sizeof(text)));
+    pf("  gateway %s\n", net_format_ip(config->gateway, text, sizeof(text)));
+    pf("  dns     %s\n", net_format_ip(config->dns, text, sizeof(text)));
+    pf("  mac     ");
+    for (int i = 0; i < 6; i++) {
+        net_put_hex2(config->mac[i]);
+        if (i != 5) procfs_putc(':');
+    }
+    pf("\n  state   %s\n", config->configured ? "up" : "down");
+}
+
+static void gen_fb(void) {
+    struct fb_info* framebuffer = fb_get();
+    if (!framebuffer || !framebuffer->available) {
+        pf("none\n");
+        return;
+    }
+    pf("width %u\nheight %u\npitch %u\nbpp %u\n",
+       (unsigned)framebuffer->width, (unsigned)framebuffer->height,
+       (unsigned)framebuffer->pitch, (unsigned)framebuffer->bpp);
+}
+
 static void gen_mounts(void) {
     pf("initrd / ro\ntmpfs /tmp rw\nprocfs /proc ro\n");
     const char* path;
@@ -115,6 +149,8 @@ static const struct {
     {"/proc/ps", gen_ps},
     {"/proc/syscalls", gen_syscalls},
     {"/proc/mounts", gen_mounts},
+    {"/proc/net/dev", gen_net},
+    {"/proc/fb0", gen_fb},
 };
 
 /* Um unico snapshot compartilhado (protegido por g_procfs_lock). Mantemos o
