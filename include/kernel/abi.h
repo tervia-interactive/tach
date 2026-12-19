@@ -25,6 +25,15 @@
 #define SYS_KILL        37
 #define SYS_MMAP        90
 #define SYS_MUNMAP      91
+#define SYS_KQUEUE      200
+#define SYS_KEVENT      201
+#define SYS_KQUEUE_CLOSE 202
+#define SYS_PORT_CREATE 210
+#define SYS_PORT_DESTROY 211
+#define SYS_PORT_SEND   212
+#define SYS_PORT_RECV   213
+#define SYS_PORT_REGISTER 214
+#define SYS_PORT_LOOKUP 215
 
 /* Maximum syscall number */
 #define SYS_MAX         100

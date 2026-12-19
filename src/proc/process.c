@@ -1,5 +1,6 @@
 #include <kernel/errno.h>
 #include <kernel/string.h>
+#include <mm/kheap.h>
 #include <mm/pmm.h>
 #include <mm/vmm.h>
 #include <proc/process.h>
@@ -14,10 +15,27 @@
 
 #define PROCESS_STACK_PAGES 4
 
-static struct process g_processes[MAX_PROCESSES];
-static bool g_process_used[MAX_PROCESSES];
+/*
+ * The process table is a chunked pool, not a fixed array. A statically
+ * allocated seed chunk covers early boot (and host tests that do not set up
+ * the heap); further chunks come from the kernel heap on demand, so the
+ * number of processes is bounded by memory rather than by MAX_PROCESSES.
+ * Processes never move once created, so pointers stay valid.
+ */
+#define PROCESS_CHUNK_SIZE 32
+
+struct process_chunk {
+    struct process slots[PROCESS_CHUNK_SIZE];
+    bool used[PROCESS_CHUNK_SIZE];
+    struct process_chunk* next;
+};
+
+static struct process_chunk g_process_seed;
+static struct process_chunk* g_process_chunks;
+static struct process* g_process_list;
+static size_t g_process_count;
 static struct process* g_current[MAX_CPUS];
-static pid_t g_next_pid;
+static int32_t g_next_pid;
 static spinlock_t g_process_lock;
 
 #ifndef TACH_HOST_TEST
@@ -91,10 +109,75 @@ static int allocate_kernel_stack(struct process* process) {
 
 void process_init(void) {
     spinlock_init(&g_process_lock);
-    memset(g_processes, 0, sizeof(g_processes));
-    memset(g_process_used, 0, sizeof(g_process_used));
+    memset(&g_process_seed, 0, sizeof(g_process_seed));
+    g_process_chunks = &g_process_seed;
+    g_process_list = NULL;
+    g_process_count = 0;
     memset(g_current, 0, sizeof(g_current));
     g_next_pid = 1;
+}
+
+/* Allocate a free slot, growing the pool from the heap when every chunk is
+ * full. Caller holds g_process_lock. */
+static struct process* process_slot_alloc(void) {
+    for (struct process_chunk* chunk = g_process_chunks; chunk;
+         chunk = chunk->next) {
+        for (size_t i = 0; i < PROCESS_CHUNK_SIZE; i++) {
+            if (chunk->used[i]) continue;
+            chunk->used[i] = true;
+            return &chunk->slots[i];
+        }
+    }
+    struct process_chunk* chunk = kzalloc(sizeof(*chunk));
+    if (!chunk) return NULL;
+    chunk->next = g_process_chunks;
+    g_process_chunks = chunk;
+    chunk->used[0] = true;
+    return &chunk->slots[0];
+}
+
+static void process_slot_free(struct process* proc) {
+    for (struct process_chunk* chunk = g_process_chunks; chunk;
+         chunk = chunk->next) {
+        for (size_t i = 0; i < PROCESS_CHUNK_SIZE; i++) {
+            if (&chunk->slots[i] != proc) continue;
+            chunk->used[i] = false;
+            return;
+        }
+    }
+}
+
+static void process_list_add(struct process* proc) {
+    proc->next = g_process_list;
+    g_process_list = proc;
+    g_process_count++;
+}
+
+static void process_list_remove(struct process* proc) {
+    struct process** link = &g_process_list;
+    while (*link && *link != proc) link = &(*link)->next;
+    if (!*link) return;
+    *link = proc->next;
+    proc->next = NULL;
+    g_process_count--;
+}
+
+/* Smallest unused positive pid. Caller holds g_process_lock. */
+static pid_t process_pid_alloc(void) {
+    if (g_next_pid <= 0 || g_next_pid == INT32_MAX) g_next_pid = 1;
+    for (size_t attempt = 0; attempt <= g_process_count; attempt++) {
+        pid_t candidate = g_next_pid++;
+        if (g_next_pid <= 0 || g_next_pid == INT32_MAX) g_next_pid = 1;
+        bool taken = false;
+        for (struct process* proc = g_process_list; proc; proc = proc->next) {
+            if (proc->pid == candidate) {
+                taken = true;
+                break;
+            }
+        }
+        if (!taken) return candidate;
+    }
+    return (pid_t)-1;
 }
 
 static void process_attach_stdio(struct process* proc) {
@@ -108,78 +191,101 @@ static void process_attach_stdio(struct process* proc) {
 struct process* process_create(const char* name) {
     if (!name || !*name) return NULL;
     spinlock_lock(&g_process_lock);
-    for (size_t i = 0; i < MAX_PROCESSES; i++) {
-        if (g_process_used[i]) continue;
-        struct fd_table* fds = fd_table_create();
-        if (!fds) { spinlock_unlock(&g_process_lock); return NULL; }
+    struct process* proc = process_slot_alloc();
+    if (!proc) {
+        spinlock_unlock(&g_process_lock);
+        return NULL;
+    }
+    struct fd_table* fds = fd_table_create();
+    if (!fds) {
+        process_slot_free(proc);
+        spinlock_unlock(&g_process_lock);
+        return NULL;
+    }
 
 #ifndef TACH_HOST_TEST
-        struct vmm_context* address_space = vmm_create_context();
-        if (!address_space) {
-            fd_table_destroy(fds);
-            spinlock_unlock(&g_process_lock);
-            return NULL;
-        }
-#endif
-        struct process* proc = &g_processes[i];
-        memset(proc, 0, sizeof(*proc));
-        g_process_used[i] = true;
-        proc->pid = g_next_pid++;
-        struct process* current = process_get_current();
-        proc->ppid = current ? current->pid : 0;
-        strncpy(proc->name, name, MAX_PROCESS_NAME - 1);
-        proc->state = PROCESS_STATE_STOPPED;
-        proc->fds = fds;
-#ifndef TACH_HOST_TEST
-        proc->mm = address_space;
-        proc->mm->owner = proc->pid;
-#endif
-        proc->uid = 0;
-        proc->gid = 0;
-        proc->refcount = 1;
-        proc->cwd[0] = '/'; /* memset acima ja zerou o resto */
-        process_attach_stdio(proc);
+    struct vmm_context* address_space = vmm_create_context();
+    if (!address_space) {
+        fd_table_destroy(fds);
+        process_slot_free(proc);
         spinlock_unlock(&g_process_lock);
-        return proc;
+        return NULL;
     }
+#endif
+    memset(proc, 0, sizeof(*proc));
+    pid_t pid = process_pid_alloc();
+    if (pid <= 0) {
+        fd_table_destroy(fds);
+#ifndef TACH_HOST_TEST
+        vmm_destroy_context(address_space);
+#endif
+        process_slot_free(proc);
+        spinlock_unlock(&g_process_lock);
+        return NULL;
+    }
+    proc->pid = pid;
+    struct process* current = process_get_current();
+    proc->ppid = current ? current->pid : 0;
+    strncpy(proc->name, name, MAX_PROCESS_NAME - 1);
+    proc->state = PROCESS_STATE_STOPPED;
+    proc->fds = fds;
+#ifndef TACH_HOST_TEST
+    proc->mm = address_space;
+    proc->mm->owner = proc->pid;
+#endif
+    proc->uid = 0;
+    proc->gid = 0;
+    proc->refcount = 1;
+    proc->cwd[0] = '/'; /* memset acima ja zerou o resto */
+    process_attach_stdio(proc);
+    process_list_add(proc);
     spinlock_unlock(&g_process_lock);
-    return NULL;
+    return proc;
 }
 
 void process_destroy(struct process* proc) {
     if (!proc) return;
     spinlock_lock(&g_process_lock);
-    for (size_t i = 0; i < MAX_PROCESSES; i++) {
-        if (&g_processes[i] != proc || !g_process_used[i]) continue;
-        scheduler_remove(proc);
-        fd_table_destroy(proc->fds);
-#ifndef TACH_HOST_TEST
-        if (proc->stack && proc->stack_pages) {
-            pmm_free_pages(proc->stack, proc->stack_pages);
+    bool known = false;
+    for (struct process_chunk* chunk = g_process_chunks; chunk && !known;
+         chunk = chunk->next) {
+        for (size_t i = 0; i < PROCESS_CHUNK_SIZE; i++) {
+            if (&chunk->slots[i] == proc && chunk->used[i]) {
+                known = true;
+                break;
+            }
         }
-        if (proc->mm) {
-            if (proc == process_get_current())
-                vmm_switch_context(vmm_kernel_context());
-            vmm_destroy_context(proc->mm);
-        }
-#endif
-        for (size_t cpu = 0; cpu < MAX_CPUS; cpu++)
-            if (g_current[cpu] == proc) g_current[cpu] = NULL;
-        memset(proc, 0, sizeof(*proc));
-        g_process_used[i] = false;
+    }
+    if (!known) {
         spinlock_unlock(&g_process_lock);
         return;
     }
+    process_list_remove(proc);
+    scheduler_remove(proc);
+    fd_table_destroy(proc->fds);
+#ifndef TACH_HOST_TEST
+    if (proc->stack && proc->stack_pages) {
+        pmm_free_pages(proc->stack, proc->stack_pages);
+    }
+    if (proc->mm) {
+        if (proc == process_get_current())
+            vmm_switch_context(vmm_kernel_context());
+        vmm_destroy_context(proc->mm);
+    }
+#endif
+    for (size_t cpu = 0; cpu < MAX_CPUS; cpu++)
+        if (g_current[cpu] == proc) g_current[cpu] = NULL;
+    memset(proc, 0, sizeof(*proc));
+    process_slot_free(proc);
     spinlock_unlock(&g_process_lock);
 }
 
 struct process* process_get(pid_t pid) {
     spinlock_lock(&g_process_lock);
-    for (size_t i = 0; i < MAX_PROCESSES; i++) {
-        if (g_process_used[i] && g_processes[i].pid == pid) {
-            struct process* result = &g_processes[i];
+    for (struct process* proc = g_process_list; proc; proc = proc->next) {
+        if (proc->pid == pid) {
             spinlock_unlock(&g_process_lock);
-            return result;
+            return proc;
         }
     }
     spinlock_unlock(&g_process_lock);
@@ -207,7 +313,11 @@ int process_start(struct process* proc, void* entry, void* arg) {
     if (result < 0) return result;
 #endif
     proc->state = PROCESS_STATE_RUNNING;
-    scheduler_add(proc);
+    int queued = scheduler_add(proc);
+    if (queued < 0) {
+        proc->state = PROCESS_STATE_STOPPED;
+        return queued;
+    }
     return 0;
 }
 
@@ -237,7 +347,11 @@ int process_start_user(struct process* process, void* entry,
     process->user_context.sp = stack_top;
     process->user_context.flags = 0x202;
     process->state = PROCESS_STATE_RUNNING;
-    scheduler_add(process);
+    int queued = scheduler_add(process);
+    if (queued < 0) {
+        process->state = PROCESS_STATE_STOPPED;
+        return queued;
+    }
     return 0;
 }
 
@@ -286,7 +400,10 @@ struct process* process_fork(struct process* parent) {
     child->signal_blocked = parent->signal_blocked;
     memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
     child->state = PROCESS_STATE_RUNNING;
-    scheduler_add(child);
+    if (scheduler_add(child) < 0) {
+        process_destroy(child);
+        return NULL;
+    }
     return child;
 }
 
@@ -375,7 +492,7 @@ int process_exec_image_args(struct process* process, const void* image,
     process->user_context.flags = 0x202;
     process->signal_pending = 0;
     process->state = PROCESS_STATE_RUNNING;
-    scheduler_add(process);
+    (void)scheduler_add(process); /* already queued while running execve */
     if (name && *name) {
         const char* base = name;
         for (const char* cursor = name; *cursor; cursor++)
@@ -462,11 +579,8 @@ void process_wait(struct process* proc) {
 }
 
 size_t process_count(void) {
-    size_t count = 0;
     spinlock_lock(&g_process_lock);
-    for (size_t i = 0; i < MAX_PROCESSES; i++) {
-        if (g_process_used[i]) count++;
-    }
+    size_t count = g_process_count;
     spinlock_unlock(&g_process_lock);
     return count;
 }
@@ -474,13 +588,10 @@ size_t process_count(void) {
 struct process* process_at(size_t index) {
     size_t current = 0;
     spinlock_lock(&g_process_lock);
-    for (size_t i = 0; i < MAX_PROCESSES; i++) {
-        if (!g_process_used[i]) continue;
-        if (current++ == index) {
-            struct process* result = &g_processes[i];
-            spinlock_unlock(&g_process_lock);
-            return result;
-        }
+    for (struct process* proc = g_process_list; proc; proc = proc->next) {
+        if (current++ != index) continue;
+        spinlock_unlock(&g_process_lock);
+        return proc;
     }
     spinlock_unlock(&g_process_lock);
     return NULL;

@@ -146,16 +146,39 @@ static void pipe_write_release(struct vnode* vnode) {
     pipe_close_write(pipe_from_vnode(vnode));
 }
 
+static int pipe_read_poll(struct vnode* vnode) {
+    struct pipe* p = pipe_from_vnode(vnode);
+    if (!p) return VFS_POLLHUP;
+    spinlock_lock(&p->lock);
+    int events = p->data_size ? VFS_POLLIN : 0;
+    if (p->writers <= 0) events |= VFS_POLLHUP;
+    spinlock_unlock(&p->lock);
+    return events;
+}
+
+static int pipe_write_poll(struct vnode* vnode) {
+    struct pipe* p = pipe_from_vnode(vnode);
+    if (!p) return VFS_POLLHUP;
+    spinlock_lock(&p->lock);
+    int events = 0;
+    if (p->readers <= 0) events |= VFS_POLLHUP;
+    else if (p->data_size < PIPE_BUFFER_SIZE) events |= VFS_POLLOUT;
+    spinlock_unlock(&p->lock);
+    return events;
+}
+
 static struct vnode_ops g_pipe_read_ops = {
     .open = NULL, .close = NULL,
     .read = pipe_vnode_read, .write = NULL, .readdir = NULL,
-    .dup = pipe_read_dup, .release = pipe_read_release
+    .dup = pipe_read_dup, .release = pipe_read_release,
+    .poll = pipe_read_poll
 };
 
 static struct vnode_ops g_pipe_write_ops = {
     .open = NULL, .close = NULL,
     .read = NULL, .write = pipe_vnode_write, .readdir = NULL,
-    .dup = pipe_write_dup, .release = pipe_write_release
+    .dup = pipe_write_dup, .release = pipe_write_release,
+    .poll = pipe_write_poll
 };
 
 static void pipe_init_end(struct vnode* vnode, struct pipe* p,

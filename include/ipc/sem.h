@@ -7,13 +7,13 @@
 #include <proc/process.h>
 #include <stdint.h>
 
-/* Semaphore structure */
+/* Semaphore structure. Waiters are an intrusive FIFO list through
+ * process->wait_next, so the queue has no fixed size. */
 typedef struct {
     int32_t value;
     int32_t waiters;
-    struct process* wait_queue[MAX_PROCESSES];
-    size_t wait_head;
-    size_t wait_tail;
+    struct process* wait_head;
+    struct process* wait_tail;
     size_t wait_count;
     spinlock_t lock;
 } sem_t;

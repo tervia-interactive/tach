@@ -21,6 +21,7 @@ struct fd_entry {
 struct fd_table {
     struct fd_entry entries[FD_TABLE_SIZE];
     size_t refcount;
+    bool heap_allocated; /* true when this table came from the kernel heap */
 };
 
 struct fd_table* fd_table_create(void);

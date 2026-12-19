@@ -343,19 +343,30 @@ static int copy_user_range(void* destination, struct vmm_context* context,
     if (size > 0 && !is_valid_user_range(user_ptr, size)) return -EFAULT;
     uint8_t* output = (uint8_t*)destination;
     const uint8_t* input = (const uint8_t*)source;
+    struct process* current = process_get_current();
     while (size) {
         uintptr_t user_address = to_user ? (uintptr_t)output :
                                            (uintptr_t)input;
-        (void)vmm_handle_fault(user_address, to_user ? 1 : 0);
-        uint32_t flags = vmm_get_flags(context, (void*)user_address);
-        if (to_user && (flags & VMM_COW)) {
-            int result = break_cow(context,
-                user_address & ~(uintptr_t)(PAGE_SIZE - 1));
-            if (result < 0) return result;
-            flags = vmm_get_flags(context, (void*)user_address);
+        uintptr_t page = user_address & ~(uintptr_t)(PAGE_SIZE - 1);
+        if (!vmm_resolve(context, (void*)page)) {
+            /* Demand-map stack/heap pages only for the address space that is
+             * actually running. Copying for another process must never fault
+             * pages into it as a side effect. */
+            if (!current || current->mm != context) return -EFAULT;
+            int fault = vmm_handle_fault(user_address, to_user ? 1 : 0);
+            if (fault == -ENOMEM) return -ENOMEM;
+            if (fault < 0) return -EFAULT;
         }
-        if (!(flags & VMM_USER) || (to_user && !(flags & VMM_WRITABLE)))
-            return -EFAULT;
+        uint32_t flags = vmm_get_flags(context, (void*)page);
+        if (!(flags & VMM_USER)) return -EFAULT;
+        if (to_user) {
+            if (flags & VMM_COW) {
+                int result = break_cow(context, page);
+                if (result < 0) return result;
+                flags = vmm_get_flags(context, (void*)page);
+            }
+            if (!(flags & VMM_WRITABLE)) return -EFAULT;
+        }
         phys_addr_t physical = vmm_resolve(context, (void*)user_address);
         if (!physical) return -EFAULT;
         size_t chunk = PAGE_SIZE - (user_address & (PAGE_SIZE - 1));

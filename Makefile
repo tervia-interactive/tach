@@ -47,11 +47,11 @@ test-host:
 	@mkdir -p src/build/host
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
 		tests/host/userspace_test.c \
-		src/fs/fat32.c src/drivers/block/blk.c src/drivers/block/blk_part.c src/drivers/block/ramdisk.c \
+		src/fs/fat32.c src/fs/ext2.c src/drivers/block/blk.c src/drivers/block/blk_part.c src/drivers/block/ramdisk.c \
 		src/mm/kheap.c src/mm/slab.c \
 		src/lib/string.c src/lib/printf.c src/kernel/klog.c src/kernel/userptr.c \
-		src/fs/vfs.c src/proc/fd.c src/proc/process.c \
-		src/proc/scheduler.c src/proc/syscall.c src/proc/signal.c src/proc/wait.c src/proc/pipe.c \
+		src/fs/vfs.c src/fs/devfs.c src/proc/fd.c src/proc/process.c \
+		src/proc/scheduler.c src/proc/syscall.c src/ipc/kqueue.c src/ipc/port.c src/proc/signal.c src/proc/wait.c src/proc/pipe.c \
 		src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c src/hal/time.c src/kernel/timer.c src/hal/user.c src/hal/smp.c src/hal/io.c src/hal/host_stubs.c src/ipc/sem.c \
 		src/term/tty.c src/term/vterm.c src/term/shell.c \
 		src/userland/runtime.c \
@@ -60,11 +60,11 @@ test-host:
 	@src/build/host/userspace-test
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
 		tests/host/syscall_userptr_test.c \
-		src/fs/fat32.c src/drivers/block/blk.c src/drivers/block/blk_part.c src/drivers/block/ramdisk.c \
+		src/fs/fat32.c src/fs/ext2.c src/drivers/block/blk.c src/drivers/block/blk_part.c src/drivers/block/ramdisk.c \
 		src/mm/kheap.c src/mm/slab.c \
-		src/lib/string.c src/kernel/userptr.c src/proc/syscall.c src/proc/process.c \
+		src/lib/string.c src/kernel/userptr.c src/proc/syscall.c src/ipc/kqueue.c src/ipc/port.c src/proc/process.c \
 		src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c src/hal/console.c \
-		src/lib/printf.c src/kernel/klog.c src/fs/vfs.c src/proc/fd.c src/proc/pipe.c src/proc/signal.c \
+		src/lib/printf.c src/kernel/klog.c src/fs/vfs.c src/fs/devfs.c src/proc/fd.c src/proc/pipe.c src/proc/signal.c \
 		src/proc/wait.c src/proc/scheduler.c src/hal/time.c src/kernel/timer.c src/sync/mutex.c src/hal/io.c src/hal/smp.c src/hal/host_stubs.c \
 		src/drivers/char/serial_8250.c src/drivers/video/vga_text.c src/drivers/input/keyboard_ps2.c \
 		-o src/build/host/syscall-userptr-test
@@ -93,19 +93,19 @@ test-host:
 		-o src/build/host/watchdog-test
 	@src/build/host/watchdog-test
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
-		tests/host/tmpfs_test.c src/fs/tmpfs.c src/fs/vfs.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
+		tests/host/tmpfs_test.c src/fs/tmpfs.c src/fs/vfs.c src/fs/devfs.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
 		src/mm/kheap.c src/mm/slab.c src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c src/hal/io.c \
 		src/hal/console.c src/hal/host_stubs.c src/drivers/char/serial_8250.c src/drivers/video/vga_text.c \
 		src/drivers/input/keyboard_ps2.c -o src/build/host/tmpfs-test
 	@src/build/host/tmpfs-test
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
-		tests/host/vfs_dir_test.c src/fs/tmpfs.c src/fs/vfs.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
+		tests/host/vfs_dir_test.c src/fs/tmpfs.c src/fs/vfs.c src/fs/devfs.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
 		src/mm/kheap.c src/mm/slab.c src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c src/hal/io.c \
 		src/hal/console.c src/hal/host_stubs.c src/drivers/char/serial_8250.c src/drivers/video/vga_text.c \
 		src/drivers/input/keyboard_ps2.c -o src/build/host/vfs-dir-test
 	@src/build/host/vfs-dir-test
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
-		tests/host/vfs_mount_test.c src/fs/tmpfs.c src/fs/vfs.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
+		tests/host/vfs_mount_test.c src/fs/tmpfs.c src/fs/vfs.c src/fs/devfs.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
 		src/mm/kheap.c src/mm/slab.c src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c src/hal/io.c \
 		src/hal/console.c src/hal/host_stubs.c src/drivers/char/serial_8250.c src/drivers/video/vga_text.c \
 		src/drivers/input/keyboard_ps2.c -o src/build/host/vfs-mount-test
@@ -119,39 +119,95 @@ test-host:
 		src/drivers/input/keyboard_ps2.c -o src/build/host/blk-test
 	@src/build/host/blk-test
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
-		tests/host/vfs_disk_test.c src/fs/tmpfs.c src/fs/vfs.c src/drivers/block/blk.c src/drivers/block/blk_part.c \
+		tests/host/vfs_disk_test.c src/fs/tmpfs.c src/fs/vfs.c src/fs/devfs.c src/drivers/block/blk.c src/drivers/block/blk_part.c \
 		src/drivers/block/ramdisk.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
 		src/mm/kheap.c src/mm/slab.c src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c \
 		src/hal/io.c src/hal/console.c src/hal/host_stubs.c src/drivers/char/serial_8250.c \
 		src/drivers/video/vga_text.c src/drivers/input/keyboard_ps2.c -o src/build/host/vfs-disk-test
 	@src/build/host/vfs-disk-test
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
-		tests/host/fat32_test.c src/fs/fat32.c src/fs/vfs.c src/drivers/block/blk.c src/drivers/block/blk_part.c \
+		tests/host/fat32_test.c src/fs/fat32.c src/fs/vfs.c src/fs/devfs.c src/drivers/block/blk.c src/drivers/block/blk_part.c \
 		src/drivers/block/ramdisk.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
 		src/mm/kheap.c src/mm/slab.c src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c \
 		src/hal/io.c src/hal/console.c src/hal/host_stubs.c src/drivers/char/serial_8250.c \
 		src/drivers/video/vga_text.c src/drivers/input/keyboard_ps2.c -o src/build/host/fat32-test
 	@src/build/host/fat32-test
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
-		tests/host/fat32_write_test.c src/fs/fat32.c src/fs/vfs.c src/drivers/block/blk.c src/drivers/block/blk_part.c \
+		tests/host/fat32_write_test.c src/fs/fat32.c src/fs/vfs.c src/fs/devfs.c src/drivers/block/blk.c src/drivers/block/blk_part.c \
 		src/drivers/block/ramdisk.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
 		src/mm/kheap.c src/mm/slab.c src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c \
 		src/hal/io.c src/hal/console.c src/hal/host_stubs.c src/drivers/char/serial_8250.c \
 		src/drivers/video/vga_text.c src/drivers/input/keyboard_ps2.c -o src/build/host/fat32-write-test
 	@src/build/host/fat32-write-test
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
-		tests/host/fat32_dir_test.c src/fs/fat32.c src/fs/vfs.c src/drivers/block/blk.c src/drivers/block/blk_part.c \
+		tests/host/fat32_dir_test.c src/fs/fat32.c src/fs/vfs.c src/fs/devfs.c src/drivers/block/blk.c src/drivers/block/blk_part.c \
 		src/drivers/block/ramdisk.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
 		src/mm/kheap.c src/mm/slab.c src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c \
 		src/hal/io.c src/hal/console.c src/hal/host_stubs.c src/drivers/char/serial_8250.c \
 		src/drivers/video/vga_text.c src/drivers/input/keyboard_ps2.c -o src/build/host/fat32-dir-test
 	@src/build/host/fat32-dir-test
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
+		tests/host/ext2_test.c src/fs/ext2.c src/fs/vfs.c src/fs/devfs.c src/drivers/block/blk.c src/drivers/block/blk_part.c \
+		src/drivers/block/ramdisk.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
+		src/mm/kheap.c src/mm/slab.c src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c \
+		src/hal/io.c src/hal/host_stubs.c src/hal/console.c src/drivers/char/serial_8250.c \
+		src/drivers/video/vga_text.c src/drivers/input/keyboard_ps2.c -o src/build/host/ext2-test
+	@src/build/host/ext2-test
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HAVE_KQUEUE -Iuser/include \
+		tests/host/tachcore_host_test.c -o src/build/host/tachcore-host-test
+	@src/build/host/tachcore-host-test
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
+		tests/host/fuzz_elf_test.c src/lib/string.c src/proc/elf_loader.c \
+		src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c \
+		-o src/build/host/fuzz-elf-test
+	@src/build/host/fuzz-elf-test
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
+		tests/host/fuzz_ustar_test.c src/fs/initrd.c src/fs/vfs.c src/fs/devfs.c \
+		src/lib/string.c src/lib/printf.c src/kernel/klog.c src/mm/kheap.c src/mm/slab.c \
+		src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c src/hal/io.c \
+		src/hal/console.c src/hal/host_stubs.c src/drivers/char/serial_8250.c \
+		src/drivers/video/vga_text.c src/drivers/input/keyboard_ps2.c \
+		-o src/build/host/fuzz-ustar-test
+	@src/build/host/fuzz-ustar-test
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
+		tests/host/fuzz_syscall_test.c \
+		src/fs/fat32.c src/fs/ext2.c src/drivers/block/blk.c src/drivers/block/blk_part.c src/drivers/block/ramdisk.c \
+		src/mm/kheap.c src/mm/slab.c \
+		src/lib/string.c src/kernel/userptr.c src/proc/syscall.c src/ipc/kqueue.c src/ipc/port.c src/proc/process.c \
+		src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c src/hal/console.c \
+		src/lib/printf.c src/kernel/klog.c src/fs/vfs.c src/fs/devfs.c src/proc/fd.c src/proc/pipe.c src/proc/signal.c \
+		src/proc/wait.c src/proc/scheduler.c src/hal/time.c src/kernel/timer.c src/sync/mutex.c src/hal/io.c src/hal/smp.c src/hal/host_stubs.c \
+		src/drivers/char/serial_8250.c src/drivers/video/vga_text.c src/drivers/input/keyboard_ps2.c \
+		-o src/build/host/fuzz-syscall-test
+	@src/build/host/fuzz-syscall-test
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
+		tests/host/kqueue_test.c src/ipc/kqueue.c src/fs/vfs.c src/fs/devfs.c \
+		src/proc/pipe.c src/proc/fd.c src/proc/process.c src/proc/scheduler.c \
+		src/proc/signal.c src/proc/wait.c \
+		src/kernel/timer.c src/hal/time.c src/hal/cpu.c src/hal/irq.c src/hal/io.c \
+		src/hal/console.c src/hal/smp.c src/hal/host_stubs.c src/lib/string.c \
+		src/lib/printf.c src/kernel/klog.c src/mm/kheap.c src/mm/slab.c \
+		src/sync/atomic.c src/sync/spinlock.c src/sync/mutex.c \
+		src/drivers/char/serial_8250.c src/drivers/video/vga_text.c \
+		src/drivers/input/keyboard_ps2.c -o src/build/host/kqueue-test
+	@src/build/host/kqueue-test
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
+		tests/host/port_test.c src/ipc/port.c src/fs/vfs.c src/fs/devfs.c \
+		src/proc/fd.c src/proc/process.c src/proc/scheduler.c \
+		src/proc/signal.c src/proc/wait.c \
+		src/kernel/timer.c src/hal/time.c src/hal/cpu.c src/hal/irq.c src/hal/io.c \
+		src/hal/console.c src/hal/smp.c src/hal/host_stubs.c src/lib/string.c \
+		src/lib/printf.c src/kernel/klog.c src/mm/kheap.c src/mm/slab.c \
+		src/sync/atomic.c src/sync/spinlock.c src/sync/mutex.c \
+		src/drivers/char/serial_8250.c src/drivers/video/vga_text.c \
+		src/drivers/input/keyboard_ps2.c -o src/build/host/port-test
+	@src/build/host/port-test
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -Iuser/include \
 		-include tests/host/userlibc_rename.h -c user/libc/ext.c -o src/build/host/userlibc-ext.o
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -Iuser/include -Itests/host \
 		tests/host/userlibc_test.c src/build/host/userlibc-ext.o -o src/build/host/userlibc-test
 	@src/build/host/userlibc-test
-	@echo "Host userspace, PMM, VMM/ELF/fault, heap/slab, timer wheel, watchdog, preemption, process, signal, semaphore, tmpfs, VFS directory/stat, block layer/ATA, FAT32 read/write, and user libc tests passed."
+	@echo "Host userspace, PMM, VMM/ELF/fault, heap/slab, timer wheel, watchdog, preemption, process, signal, semaphore, tmpfs, VFS directory/stat, block layer/ATA, FAT32 read/write, ext2 read-only, and user libc tests passed."
 
 clean:
 	rm -rf src/build/

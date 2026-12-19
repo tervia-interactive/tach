@@ -7,11 +7,12 @@
 #define PMM_BITMAP_BYTES (PMM_MAX_FRAMES / 8)
 
 static uint8_t g_frame_bitmap[PMM_BITMAP_BYTES];
-/* Per-frame reference counts. Kept to one byte on purpose: with at most
- * MAX_PROCESSES (32) address spaces a frame never needs more than a few dozen
- * references, and a uint16_t table (2 MiB) pushed the kernel's .bss past
- * 0x400000, where user programs are loaded (see user/user.ld). A count of
- * PMM_REF_SATURATED means "do not retain any further". */
+/* Per-frame reference counts. Kept to one byte on purpose: a uint16_t table
+ * (2 MiB) pushed the kernel's .bss past 0x400000, where user programs are
+ * loaded (see user/user.ld). With the process table grown from the heap a
+ * frame could in principle be shared by more than 255 address spaces; at
+ * PMM_REF_SATURATED pmm_retain_frame() fails, so fork() returns -ENOMEM
+ * cleanly instead of corrupting the count. */
 #define PMM_REF_SATURATED 0xffu
 static uint8_t g_frame_refs[PMM_MAX_FRAMES];
 static size_t g_frame_limit;

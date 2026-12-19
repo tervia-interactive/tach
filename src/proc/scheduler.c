@@ -1,20 +1,28 @@
+#include <kernel/errno.h>
 #include <kernel/string.h>
 #include <hal/irq.h>
 #include <hal/smp.h>
 #include <kernel/spinlock.h>
 #include <kernel/percpu.h>
+#include <mm/kheap.h>
 #include <mm/pmm.h>
 #include <mm/vmm.h>
 #include <proc/scheduler.h>
 
+/* Run queues start with a static seed array and grow on the heap, so a full
+ * queue never silently drops a runnable process. */
+#define RUNQUEUE_SEED 32
+
 struct cpu_runqueue {
     spinlock_t lock;
-    struct process* processes[MAX_PROCESSES];
+    struct process** processes;
+    size_t capacity;
     size_t count;
     size_t next;
     uintptr_t idle_stack;
 };
 static struct cpu_runqueue g_runqueues[MAX_CPUS];
+static struct process* g_runqueue_seed[MAX_CPUS][RUNQUEUE_SEED];
 static spinlock_t g_balance_lock;
 /* Process each CPU just switched away from. Its on_cpu flag may only be
  * cleared once the *incoming* context is running, because until task_switch()
@@ -37,9 +45,33 @@ void scheduler_finish_switch(void) {
 void scheduler_init(void) {
     memset(g_runqueues, 0, sizeof(g_runqueues));
     spinlock_init(&g_balance_lock);
-    for (size_t cpu = 0; cpu < MAX_CPUS; cpu++)
+    for (size_t cpu = 0; cpu < MAX_CPUS; cpu++) {
         spinlock_init(&g_runqueues[cpu].lock);
+        g_runqueues[cpu].processes = g_runqueue_seed[cpu];
+        g_runqueues[cpu].capacity = RUNQUEUE_SEED;
+    }
     process_init();
+}
+
+/* Caller holds queue->lock. Returns false only when the heap is exhausted. */
+static bool runqueue_reserve(struct cpu_runqueue* queue, size_t needed) {
+    if (needed <= queue->capacity) return true;
+    size_t capacity = queue->capacity ? queue->capacity : RUNQUEUE_SEED;
+    while (capacity < needed) {
+        if (capacity > ((size_t)-1) / 2) return false;
+        capacity *= 2;
+    }
+    struct process** grown = kmalloc(capacity * sizeof(*grown));
+    if (!grown) return false;
+    memcpy(grown, queue->processes, queue->count * sizeof(*grown));
+    /* Free the previous array unless it is one of the static seeds. */
+    bool seeded = false;
+    for (size_t cpu = 0; cpu < MAX_CPUS; cpu++)
+        if (queue->processes == g_runqueue_seed[cpu]) seeded = true;
+    if (!seeded) kfree(queue->processes);
+    queue->processes = grown;
+    queue->capacity = capacity;
+    return true;
 }
 
 void scheduler_init_cpu(uint32_t cpu_id) {
@@ -47,8 +79,9 @@ void scheduler_init_cpu(uint32_t cpu_id) {
     process_set_current(NULL);
 }
 
-void scheduler_add(struct process* proc) {
-    if (!proc || proc->queued) return;
+int scheduler_add(struct process* proc) {
+    if (!proc) return -EINVAL;
+    if (proc->queued) return 0;
     uint32_t target = 0;
     size_t lightest = (size_t)-1;
     spinlock_lock(&g_balance_lock);
@@ -65,16 +98,20 @@ void scheduler_add(struct process* proc) {
         if (queue->processes[i] == proc) {
             spinlock_unlock(&queue->lock);
             spinlock_unlock(&g_balance_lock);
-            return;
+            return 0;
         }
     }
-    if (queue->count < MAX_PROCESSES) {
+    int result = 0;
+    if (!runqueue_reserve(queue, queue->count + 1)) {
+        result = -ENOMEM;
+    } else {
         queue->processes[queue->count++] = proc;
         proc->cpu_id = target;
         proc->queued = true;
     }
     spinlock_unlock(&queue->lock);
     spinlock_unlock(&g_balance_lock);
+    return result;
 }
 
 void scheduler_remove(struct process* proc) {
@@ -171,7 +208,7 @@ void scheduler_wake(struct process* proc) {
     if (!proc || proc->state != PROCESS_STATE_BLOCKED) return;
     proc->block_reason = NULL;
     proc->state = PROCESS_STATE_RUNNING;
-    scheduler_add(proc);
+    (void)scheduler_add(proc);
 }
 
 void scheduler_tick(void) {

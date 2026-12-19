@@ -7,9 +7,12 @@
 #include <fs/vfs.h>
 #include <mm/pmm.h>
 #include <mm/vmm.h>
+#include <kernel/kqueue.h>
+#include <kernel/port.h>
 #include <kernel/signal.h>
 #include <kernel/userptr.h>
 #include <drivers/block/blk.h>
+#include <fs/ext2.h>
 #include <fs/fat32.h>
 
 static syscall_handler_t g_syscalls[SYSCALL_TABLE_SIZE];
@@ -203,7 +206,11 @@ static long sys_fork(uint64_t unused1, uint64_t unused2, uint64_t unused3,
                      uint64_t unused4, uint64_t unused5, uint64_t unused6) {
     (void)unused1; (void)unused2; (void)unused3;
     (void)unused4; (void)unused5; (void)unused6;
-    struct process* child = process_fork(process_get_current());
+    struct process* parent = process_get_current();
+    if (!parent) return -ESRCH;
+    struct process* child = process_fork(parent);
+    /* Every fork failure (process slot, fd table, address space, stack or
+     * run queue) is a resource shortage; never a panic. */
     return child ? (long)child->pid : -ENOMEM;
 }
 
@@ -649,7 +656,7 @@ static long sys_sync(uint64_t u1, uint64_t u2, uint64_t u3, uint64_t u4,
 }
 
 /* mount(source, target, fstype): so root. `source` = "/dev/<nome>" (nome do
- * registro de blocos: hda1, ram0...); por enquanto so FAT32. */
+ * registro de blocos: hda1, ram0...). FAT32 (read/write) and ext2 (read-only). */
 static long sys_mount(uint64_t source, uint64_t target, uint64_t fstype,
                       uint64_t u4, uint64_t u5, uint64_t u6) {
     (void)u4; (void)u5; (void)u6;
@@ -660,12 +667,14 @@ static long sys_mount(uint64_t source, uint64_t target, uint64_t fstype,
         (!is_valid_user_range((const void*)(uintptr_t)source, 1) ||
          !is_valid_user_range((const void*)(uintptr_t)target, 1)))
         return -EFAULT;
+    char type[16];
+    type[0] = '\0';
     if (fstype) {
-        char type[16];
         int result = copy_path_from_caller(proc, type, sizeof(type),
                                            (const char*)(uintptr_t)fstype);
         if (result < 0) return result;
-        if (strcmp(type, "fat32") != 0 && strcmp(type, "vfat") != 0)
+        if (strcmp(type, "fat32") != 0 && strcmp(type, "vfat") != 0 &&
+            strcmp(type, "ext2") != 0)
             return -ENOTSUP;
     }
     char src[256], dst[256];
@@ -676,7 +685,14 @@ static long sys_mount(uint64_t source, uint64_t target, uint64_t fstype,
     if (strncmp(src, "/dev/", 5) != 0) return -ENODEV;
     struct blkdev* dev = blk_find(src + 5);
     if (!dev) return -ENODEV;
-    return fat32_vfs_mount(dev, dst);
+    if (strcmp(type, "ext2") == 0) return ext2_vfs_mount(dev, dst);
+    if (type[0]) return fat32_vfs_mount(dev, dst);
+    /* No type given: keep FAT32 as the default, but fall back to ext2 when
+     * the volume is not FAT. */
+    result = fat32_vfs_mount(dev, dst);
+    if (result == -ENOEXEC || result == -EINVAL)
+        result = ext2_vfs_mount(dev, dst);
+    return result;
 }
 
 static long sys_umount(uint64_t target, uint64_t u2, uint64_t u3, uint64_t u4,
@@ -688,6 +704,134 @@ static long sys_umount(uint64_t target, uint64_t u2, uint64_t u3, uint64_t u4,
     int result = (int)path_op(target, vfs_umount);
     if (result == 0) (void)blk_sync_all();
     return result;
+}
+
+/* kqueue: create a queue, then add/wait events with kevent(). Timeouts are a
+ * timespec-like { long seconds; long nanoseconds; }. */
+static long sys_kqueue(uint64_t u1, uint64_t u2, uint64_t u3, uint64_t u4,
+                       uint64_t u5, uint64_t u6) {
+    (void)u1; (void)u2; (void)u3; (void)u4; (void)u5; (void)u6;
+    return kqueue_create();
+}
+
+static long sys_kqueue_close(uint64_t kq, uint64_t u2, uint64_t u3,
+                             uint64_t u4, uint64_t u5, uint64_t u6) {
+    (void)u2; (void)u3; (void)u4; (void)u5; (void)u6;
+    kqueue_close((int)kq);
+    return 0;
+}
+
+#define KEVENT_MAX_CHANGES 8
+#define KEVENT_MAX_EVENTS 16
+
+static long sys_kevent(uint64_t kq, uint64_t changelist, uint64_t nchanges,
+                       uint64_t eventlist, uint64_t nevents, uint64_t timeout) {
+    struct process* proc = process_get_current();
+    if (!proc) return -ESRCH;
+    if ((int64_t)nchanges < 0 || (int64_t)nevents < 0) return -EINVAL;
+    if (nchanges > KEVENT_MAX_CHANGES || nevents > KEVENT_MAX_EVENTS)
+        return -E2BIG;
+
+    kevent_t changes[KEVENT_MAX_CHANGES];
+    kevent_t events[KEVENT_MAX_EVENTS];
+    memset(changes, 0, sizeof(changes));
+    memset(events, 0, sizeof(events));
+
+    if (nchanges) {
+        int result = copy_from_caller(proc, changes,
+            (const void*)(uintptr_t)changelist,
+            (size_t)nchanges * sizeof(kevent_t));
+        if (result < 0) return result;
+    }
+    struct { long seconds; long nanoseconds; } timespec;
+    void* timeout_pointer = NULL;
+    if (timeout) {
+        int result = copy_from_caller(proc, &timespec,
+            (const void*)(uintptr_t)timeout, sizeof(timespec));
+        if (result < 0) return result;
+        timeout_pointer = &timespec;
+    }
+
+    int result = kevent((int)kq, nchanges ? changes : NULL, (int)nchanges,
+                        nevents ? events : NULL, (int)nevents,
+                        timeout_pointer);
+    if (result < 0) return result;
+    if (result > 0 && nevents) {
+        int copied = copy_to_caller(proc, (void*)(uintptr_t)eventlist,
+                                    events,
+                                    (size_t)result * sizeof(kevent_t));
+        if (copied < 0) return copied;
+    }
+    return result;
+}
+
+/* Message ports: used by the bootstrap server and the launchd-like tachd. */
+static long sys_port_create(uint64_t max_messages, uint64_t u2, uint64_t u3,
+                            uint64_t u4, uint64_t u5, uint64_t u6) {
+    (void)u2; (void)u3; (void)u4; (void)u5; (void)u6;
+    if (!process_get_current()) return -ESRCH;
+    port_handle_t port = port_create((uint32_t)max_messages);
+    return port == (port_handle_t)-1 ? -ENOSPC : (long)port;
+}
+
+static long sys_port_destroy(uint64_t port, uint64_t u2, uint64_t u3,
+                             uint64_t u4, uint64_t u5, uint64_t u6) {
+    (void)u2; (void)u3; (void)u4; (void)u5; (void)u6;
+    port_destroy((port_handle_t)port);
+    return 0;
+}
+
+static long sys_port_send(uint64_t port, uint64_t message_pointer, uint64_t u3,
+                          uint64_t u4, uint64_t u5, uint64_t u6) {
+    (void)u3; (void)u4; (void)u5; (void)u6;
+    struct process* proc = process_get_current();
+    if (!proc) return -ESRCH;
+    if (!message_pointer) return -EFAULT;
+    ipc_msg_t message;
+    int result = copy_from_caller(proc, &message,
+        (const void*)(uintptr_t)message_pointer, sizeof(message));
+    if (result < 0) return result;
+    return port_send((port_handle_t)port, &message);
+}
+
+static long sys_port_recv(uint64_t port, uint64_t message_pointer,
+                          uint64_t timeout, uint64_t u4, uint64_t u5,
+                          uint64_t u6) {
+    (void)u4; (void)u5; (void)u6;
+    struct process* proc = process_get_current();
+    if (!proc) return -ESRCH;
+    if (!message_pointer) return -EFAULT;
+    ipc_msg_t message;
+    int result = port_recv((port_handle_t)port, &message, (uint32_t)timeout);
+    if (result < 0) return result;
+    return copy_to_caller(proc, (void*)(uintptr_t)message_pointer,
+                          &message, sizeof(message));
+}
+
+static long sys_port_register(uint64_t name_pointer, uint64_t port,
+                              uint64_t u3, uint64_t u4, uint64_t u5,
+                              uint64_t u6) {
+    (void)u3; (void)u4; (void)u5; (void)u6;
+    struct process* proc = process_get_current();
+    if (!proc) return -ESRCH;
+    char name[64];
+    int result = copy_path_from_caller(proc, name, sizeof(name),
+        (const char*)(uintptr_t)name_pointer);
+    if (result < 0) return result;
+    return port_register_name(name, (port_handle_t)port);
+}
+
+static long sys_port_lookup(uint64_t name_pointer, uint64_t u2, uint64_t u3,
+                            uint64_t u4, uint64_t u5, uint64_t u6) {
+    (void)u2; (void)u3; (void)u4; (void)u5; (void)u6;
+    struct process* proc = process_get_current();
+    if (!proc) return -ESRCH;
+    char name[64];
+    int result = copy_path_from_caller(proc, name, sizeof(name),
+        (const char*)(uintptr_t)name_pointer);
+    if (result < 0) return result;
+    port_handle_t port = port_lookup_name(name);
+    return port == (port_handle_t)-1 ? -ENOENT : (long)port;
 }
 
 void syscall_init(void) {
@@ -724,6 +868,15 @@ void syscall_init(void) {
     syscall_register(SYS_SYNC, sys_sync);
     syscall_register(SYS_MOUNT, sys_mount);
     syscall_register(SYS_UMOUNT, sys_umount);
+    syscall_register(SYS_KQUEUE, sys_kqueue);
+    syscall_register(SYS_KEVENT, sys_kevent);
+    syscall_register(SYS_KQUEUE_CLOSE, sys_kqueue_close);
+    syscall_register(SYS_PORT_CREATE, sys_port_create);
+    syscall_register(SYS_PORT_DESTROY, sys_port_destroy);
+    syscall_register(SYS_PORT_SEND, sys_port_send);
+    syscall_register(SYS_PORT_RECV, sys_port_recv);
+    syscall_register(SYS_PORT_REGISTER, sys_port_register);
+    syscall_register(SYS_PORT_LOOKUP, sys_port_lookup);
 }
 
 long syscall_dispatch(int num, uint64_t arg1, uint64_t arg2, uint64_t arg3,
@@ -774,6 +927,15 @@ const char* syscall_name(int num) {
         case SYS_SYNC: return "sync";
         case SYS_MOUNT: return "mount";
         case SYS_UMOUNT: return "umount";
+        case SYS_KQUEUE: return "kqueue";
+        case SYS_KEVENT: return "kevent";
+        case SYS_KQUEUE_CLOSE: return "kqueue_close";
+        case SYS_PORT_CREATE: return "port_create";
+        case SYS_PORT_DESTROY: return "port_destroy";
+        case SYS_PORT_SEND: return "port_send";
+        case SYS_PORT_RECV: return "port_recv";
+        case SYS_PORT_REGISTER: return "port_register";
+        case SYS_PORT_LOOKUP: return "port_lookup";
         default: return NULL;
     }
 }

@@ -214,10 +214,14 @@ tach/
 - Fixed-size slab caches layered over the kernel heap
 - W^X enforcement
 
+### Filesystems
+- USTAR initrd (read-only), tmpfs at `/tmp`, devfs at `/dev`, procfs at `/proc`
+- FAT32 read/write and ext2 (rev 0/1) read-only, mounted with `mount`/`umount`
+
 ### IPC & Synchronization
-- Message ports (XPC-style)
-- Counting semaphores
-- kqueue event notification
+- Message ports (XPC-style) with blocking receive and a global name registry
+- Counting semaphores with an unbounded FIFO waiter list
+- kqueue event notification (read/write filters, timers, signals)
 - POSIX-style signal actions, pending delivery, fatal defaults, and `SIGCHLD`
 
 ### Userspace Foundation
@@ -245,6 +249,11 @@ tach/
 - Writable RAM filesystem at `/tmp` (`open` with `O_CREAT`/`O_TRUNC`/`O_APPEND`, `unlink`, up to 32 files of 1 MiB; reading `/tmp` lists its files)
 - `/dev/console` and `/dev/tty` through the VFS character-device interface
 - Interactive EN-US shell with quoting, command status, history, and line editing
+- `ps` reads `/proc/ps`; `forktest` exercises `fork` + `execve` + `waitpid`
+- TachCore framework: refcounted `TCString`/`TCArray`/`TCDictionary` and a
+  `TCRunLoop` with fd sources and timers over the kernel kqueue
+- `bootstrapd` name server and `tachd` launchd-like daemon: services register on
+  ports and are started on demand when an activation message arrives
 - Shell builtins `kill`, `touch`, `rm` and stdout redirection (`>`, `>>`) into `/tmp`
 - Serial and PS/2 keyboard input with mirrored serial/VGA output
 - ELF32/ELF64 executable validation and `PT_LOAD` segment mapping
@@ -286,6 +295,10 @@ but their EL0/U-mode syscall entry is still future architecture work.
 
 GitHub Actions automatically:
 - Builds the supported architectures (i686 and x86_64) on every push
+- Boots both in QEMU and checks boot, the userspace shell, pipelines and
+  `fork`/`exec` (`forktest`)
+- Runs the host test suite, including fuzzing of syscall arguments and the
+  ELF/USTAR parsers
 - Creates bootable ISOs for x86/x86_64
 - Uploads artifacts for download
 - Creates releases on version tags

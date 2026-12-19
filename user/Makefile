@@ -17,7 +17,8 @@ $(error Userspace isolation is currently supported only on x86_64 and i686)
 endif
 
 CFLAGS := -ffreestanding -fno-stack-protector -fno-builtin -fno-pic -fno-pie \
-          -Wall -Wextra -Werror -nostdlib -Iinclude $(ARCH_CFLAGS) -O2
+          -Wall -Wextra -Werror -nostdlib -Iinclude $(ARCH_CFLAGS) -O2 \
+          -DTACH_HAVE_KQUEUE
 CRT := crt/$(ARCH).S
 
 # Utilitarios externos (user/bin/<nome>.c -> /bin/<nome>). Para nomes que o
@@ -25,10 +26,12 @@ CRT := crt/$(ARCH).S
 # comando; a versao externa serve para pipelines, xargs e execucao direta.
 BINS := head tail wc cp mv grep hexdump tee seq basename dirname stat nl rev \
         sort uniq cut tr tac find du free xargs cat echo \
-        mkdir rmdir sync mount umount rm touch cmp ls comm paste
+        mkdir rmdir sync mount umount rm touch cmp ls comm paste ps forktest \
+        bootstrapd tachd svc
 
-LIBOBJS := $(BUILD)/crt.o $(BUILD)/libc.o $(BUILD)/ext.o
-HDRS := include/tach.h include/tachc.h
+LIBOBJS := $(BUILD)/crt.o $(BUILD)/libc.o $(BUILD)/ext.o $(BUILD)/tachcore.o
+HDRS := include/tach.h include/tachc.h include/tachservice.h
+TACHCORE_HDRS := $(wildcard include/TachCore/*.h)
 
 .PHONY: all clean
 all: $(BUILD)/initrd.tar
@@ -38,6 +41,10 @@ $(BUILD)/libc.o: libc/libc.c include/tach.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/ext.o: libc/ext.c $(HDRS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/tachcore.o: libc/tachcore.c $(HDRS) $(TACHCORE_HDRS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 

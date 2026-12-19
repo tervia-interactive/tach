@@ -1,6 +1,7 @@
 #include <kernel/errno.h>
 #include <kernel/string.h>
 #include <fs/vfs.h>
+#include <fs/devfs.h>
 #include <fs/procfs.h>
 #include <fs/tmpfs.h>
 #include <hal/console.h>
@@ -17,9 +18,6 @@ extern int blk_write_bytes(struct blkdev*, uint64_t, const void*, size_t) __attr
 #define VFS_MAX_MEMFILES 64
 
 static struct vnode g_root;
-static struct vnode g_console;
-static struct vnode g_null;
-static struct vnode g_zero;
 static struct vnode g_memfiles[VFS_MAX_MEMFILES];
 static size_t g_memfile_count;
 
@@ -134,6 +132,18 @@ static ssize_t console_write(struct vnode* vnode, const void* buffer,
     hal_console_write((const char*)buffer, count);
     return (ssize_t)count;
 }
+static int console_poll(struct vnode* vnode) {
+    (void)vnode;
+    return (hal_console_input_available() ? VFS_POLLIN : 0) | VFS_POLLOUT;
+}
+static int null_poll(struct vnode* vnode) {
+    (void)vnode;
+    return VFS_POLLOUT;
+}
+static int zero_poll(struct vnode* vnode) {
+    (void)vnode;
+    return VFS_POLLIN | VFS_POLLOUT;
+}
 
 static ssize_t memfile_read(struct vnode* vnode, void* buffer, size_t count,
                             int64_t offset) {
@@ -147,15 +157,18 @@ static ssize_t memfile_read(struct vnode* vnode, void* buffer, size_t count,
 
 static struct vnode_ops g_console_ops = {
     .open = simple_open, .close = simple_close,
-    .read = console_read, .write = console_write, .readdir = NULL
+    .read = console_read, .write = console_write, .readdir = NULL,
+    .poll = console_poll
 };
 static struct vnode_ops g_null_ops = {
     .open = simple_open, .close = simple_close,
-    .read = null_read, .write = null_write, .readdir = NULL
+    .read = null_read, .write = null_write, .readdir = NULL,
+    .poll = null_poll
 };
 static struct vnode_ops g_zero_ops = {
     .open = simple_open, .close = simple_close,
-    .read = zero_read, .write = null_write, .readdir = NULL
+    .read = zero_read, .write = null_write, .readdir = NULL,
+    .poll = zero_poll
 };
 /* ---- /dev/<disco>: acesso bruto por byte ao dispositivo de bloco ---- */
 static struct vnode g_disk_nodes[BLK_MAX_DEVICES];
@@ -194,9 +207,15 @@ static ssize_t disk_write(struct vnode* vnode, const void* buffer, size_t count,
     return result < 0 ? result : (ssize_t)count;
 }
 
+static int disk_poll(struct vnode* vnode) {
+    (void)vnode;
+    return VFS_POLLIN | VFS_POLLOUT;
+}
+
 static struct vnode_ops g_disk_ops = {
     .open = simple_open, .close = simple_close,
-    .read = disk_read, .write = disk_write, .readdir = NULL
+    .read = disk_read, .write = disk_write, .readdir = NULL,
+    .poll = disk_poll
 };
 
 /* Vnode de "/dev/<nome>" se existir um dispositivo com esse nome. */
@@ -221,9 +240,15 @@ static struct vnode* disk_lookup(const char* path) {
     return NULL;
 }
 
+static int memfile_poll(struct vnode* vnode) {
+    (void)vnode;
+    return VFS_POLLIN;
+}
+
 static struct vnode_ops g_memfile_ops = {
     .open = simple_open, .close = simple_close,
-    .read = memfile_read, .write = NULL, .readdir = NULL
+    .read = memfile_read, .write = NULL, .readdir = NULL,
+    .poll = memfile_poll
 };
 
 /* ------------------------------------------------------------ diretorios
@@ -258,21 +283,24 @@ struct vfs_fixed_entry {
     int type;
 };
 static const struct vfs_fixed_entry g_fixed[] = {
-    {"/dev/console", VNODE_CHAR},
-    {"/dev/tty", VNODE_CHAR},
-    {"/dev/null", VNODE_CHAR},
-    {"/dev/zero", VNODE_CHAR},
     {"/tmp", VNODE_DIR},
 };
 #define VFS_FIXED_COUNT (sizeof(g_fixed) / sizeof(g_fixed[0]))
 
 static size_t candidate_total(void) {
-    return VFS_FIXED_COUNT + disk_count() + g_memfile_count + procfs_count();
+    return devfs_count() + VFS_FIXED_COUNT + disk_count() +
+           g_memfile_count + procfs_count();
 }
 
-/* i-esimo caminho conhecido (fixos, depois initrd, depois /proc), na mesma
- * ordem sempre. false se o indice nao tem caminho. */
+/* i-esimo caminho conhecido (devfs, fixos, discos, initrd, depois /proc), na
+ * mesma ordem sempre. false se o indice nao tem caminho. */
 static bool candidate_at(size_t index, const char** path, int* type) {
+    if (index < devfs_count()) {
+        *path = devfs_path(index);
+        *type = VNODE_CHAR;
+        return *path != NULL;
+    }
+    index -= devfs_count();
     if (index < VFS_FIXED_COUNT) {
         *path = g_fixed[index].path;
         *type = g_fixed[index].type;
@@ -440,31 +468,21 @@ void vfs_init(void) {
     g_root.ops = &g_dir_ops;
     g_root.refcount = 1;
     memset(g_dirs, 0, sizeof(g_dirs));
-    memset(&g_console, 0, sizeof(g_console));
-    g_console.type = VNODE_CHAR;
-    g_console.name = "console";
-    g_console.parent = &g_root;
-    g_console.ops = &g_console_ops;
-    g_console.refcount = 1;
-    memset(&g_null, 0, sizeof(g_null));
-    g_null.type = VNODE_CHAR;
-    g_null.name = "null";
-    g_null.parent = &g_root;
-    g_null.ops = &g_null_ops;
-    g_null.refcount = 1;
-    memset(&g_zero, 0, sizeof(g_zero));
-    g_zero.type = VNODE_CHAR;
-    g_zero.name = "zero";
-    g_zero.parent = &g_root;
-    g_zero.ops = &g_zero_ops;
-    g_zero.refcount = 1;
     memset(g_memfiles, 0, sizeof(g_memfiles));
     g_memfile_count = 0;
     memset(g_mounts, 0, sizeof(g_mounts));
+
+    /* Fixed device nodes live in devfs. Registration order defines the
+     * /dev listing order (console, tty, null, zero). */
+    devfs_init();
+    (void)devfs_register_device("console", &g_console_ops);
+    (void)devfs_register_device("tty", &g_console_ops);
+    (void)devfs_register_device("null", &g_null_ops);
+    (void)devfs_register_device("zero", &g_zero_ops);
 }
 
 struct vnode* vfs_root(void) { return &g_root; }
-struct vnode* vfs_console(void) { return &g_console; }
+struct vnode* vfs_console(void) { return devfs_lookup("/dev/console"); }
 
 int vfs_mount(const char* path, struct vnode* root) {
     if (!path || !root) return -EINVAL;
@@ -490,10 +508,7 @@ struct vnode* vfs_open_err(const char* path, int flags, int* error) {
     }
     struct vnode* vnode = NULL;
     if (strcmp(path, "/") == 0) vnode = &g_root;
-    else if (strcmp(path, "/dev/console") == 0 ||
-             strcmp(path, "/dev/tty") == 0) vnode = &g_console;
-    else if (strcmp(path, "/dev/null") == 0) vnode = &g_null;
-    else if (strcmp(path, "/dev/zero") == 0) vnode = &g_zero;
+    else if ((vnode = devfs_lookup(path)) != NULL) { /* /dev/<device> */ }
     else if ((vnode = disk_lookup(path)) != NULL) { /* /dev/<disco> */ }
     else if (tmpfs_owns(path)) {
         vnode = tmpfs_lookup(path, flags, error);
@@ -644,6 +659,19 @@ ssize_t vfs_write(struct vnode* vnode, const void* buffer, size_t count,
                   int64_t offset) {
     if (!vnode || !vnode->ops || !vnode->ops->write) return -EBADF;
     return vnode->ops->write(vnode, buffer, count, offset);
+}
+
+int vfs_poll(struct vnode* vnode) {
+    if (!vnode) return VFS_POLLHUP;
+    if (vnode->ops && vnode->ops->poll) return vnode->ops->poll(vnode);
+    switch (vnode->type) {
+        case VNODE_DIR: return VFS_POLLIN;
+        case VNODE_CHAR:
+        case VNODE_BLOCK:
+        case VNODE_PIPE: return VFS_POLLIN | VFS_POLLOUT;
+        case VNODE_FILE:
+        default: return VFS_POLLIN | VFS_POLLOUT;
+    }
 }
 
 int vfs_register_memfile(const char* path, const void* data, size_t size) {

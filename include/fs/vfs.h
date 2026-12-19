@@ -24,6 +24,11 @@ struct dirent {
 #define VNODE_BLOCK 5
 #define VNODE_PIPE  6
 
+/* Readiness bits returned by vfs_poll() / the vnode `poll` hook. */
+#define VFS_POLLIN  0x01
+#define VFS_POLLOUT 0x02
+#define VFS_POLLHUP 0x04
+
 #define O_RDONLY 0x0000
 #define O_WRONLY 0x0001
 #define O_RDWR   0x0002
@@ -58,6 +63,8 @@ struct vnode_ops {
     /* Opcional: entrada `index` do diretorio (FS montados; vfs_readdir usa
      * isto antes do caminho por strings). 1 = preenchida, 0 = fim, -errno. */
     int (*readdir_at)(struct vnode* vn, size_t index, struct dirent* entry);
+    /* Opcional: readiness mask (VFS_POLL*). Used by kqueue. */
+    int (*poll)(struct vnode* vn);
 };
 
 /* Operacoes de um sistema de arquivos montado em /algum/diretorio. Os
@@ -126,6 +133,8 @@ void vfs_release(struct vnode* vnode);
 int vfs_close(struct vnode* vn);
 ssize_t vfs_read(struct vnode* vn, void* buf, size_t count, int64_t offset);
 ssize_t vfs_write(struct vnode* vn, const void* buf, size_t count, int64_t offset);
+/* Readiness of a vnode as a VFS_POLL* mask (VFS_POLLHUP for NULL). */
+int vfs_poll(struct vnode* vnode);
 struct vnode* vfs_console(void);
 int vfs_register_memfile(const char* path, const void* data, size_t size);
 int vfs_read_file(const char* path, const void** data, size_t* size);

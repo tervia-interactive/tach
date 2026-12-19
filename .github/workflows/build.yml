@@ -88,6 +88,25 @@ jobs:
           ! grep -E "kernel exception|panic" boot-$1-$2.log
         done
 
+    - name: Shell, fork/exec and pipe smoke test
+      shell: bash
+      run: |
+        if [ "${{ matrix.arch }}" = i686 ]; then
+          qemu=qemu-system-i386
+        else
+          qemu=qemu-system-x86_64
+        fi
+        printf 'forktest\ncat /proc/ps\necho ci-ok > /tmp/ci.txt\ncat /tmp/ci.txt\n' | \
+          timeout 15s "$qemu" \
+            -cdrom src/build/${{ matrix.arch }}/tach.iso \
+            -display none -serial stdio -no-reboot -smp 2 -m 256M \
+            > shell.log 2>&1 || true
+        cat shell.log
+        grep -F "tach userspace shell" shell.log
+        grep -F "fork-exec-ok" shell.log
+        grep -F "forktest: ok" shell.log
+        grep -F "ci-ok" shell.log
+
     - name: Upload binary
       uses: actions/upload-artifact@v6
       with:

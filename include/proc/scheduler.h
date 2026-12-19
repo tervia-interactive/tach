@@ -14,7 +14,9 @@
 
 void scheduler_init(void);
 void scheduler_init_cpu(uint32_t cpu_id);
-void scheduler_add(struct process* proc);
+/* Returns 0 on success (or if already queued), -ENOMEM if the run queue
+ * cannot grow, -EINVAL for a NULL process. */
+int scheduler_add(struct process* proc);
 void scheduler_remove(struct process* proc);
 struct process* scheduler_pick_next(void);
 void scheduler_yield(void);

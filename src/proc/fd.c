@@ -1,7 +1,10 @@
 #include <kernel/errno.h>
 #include <kernel/string.h>
+#include <mm/kheap.h>
 #include <proc/fd.h>
 
+/* Seed pool for early boot; beyond it, tables are allocated from the heap so
+ * the number of processes is not capped by this array. */
 #define FD_TABLE_POOL_SIZE 32
 
 static struct fd_table g_fd_tables[FD_TABLE_POOL_SIZE];
@@ -25,7 +28,11 @@ struct fd_table* fd_table_create(void) {
             return &g_fd_tables[i];
         }
     }
-    return NULL;
+    struct fd_table* table = kzalloc(sizeof(*table));
+    if (!table) return NULL;
+    table->refcount = 1;
+    table->heap_allocated = true;
+    return table;
 }
 
 struct fd_table* fd_table_clone(const struct fd_table* source) {
@@ -45,12 +52,17 @@ void fd_table_destroy(struct fd_table* table) {
     if (!table) {
         return;
     }
+    for (int fd = 0; fd < FD_TABLE_SIZE; fd++) {
+        fd_put(table, fd);
+    }
+    bool heap_allocated = table->heap_allocated;
+    memset(table, 0, sizeof(*table));
+    if (heap_allocated) {
+        kfree(table);
+        return;
+    }
     for (size_t i = 0; i < FD_TABLE_POOL_SIZE; i++) {
         if (&g_fd_tables[i] == table) {
-            for (int fd = 0; fd < FD_TABLE_SIZE; fd++) {
-                fd_put(table, fd);
-            }
-            memset(table, 0, sizeof(*table));
             g_fd_table_used[i] = false;
             return;
         }

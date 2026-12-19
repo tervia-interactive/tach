@@ -74,6 +74,36 @@ int dup(int fd) { return (int)raw_syscall(SYS_DUP, fd, 0, 0, 0, 0, 0); }
 int dup2(int old_fd, int new_fd) {
     return (int)raw_syscall(SYS_DUP2, old_fd, new_fd, 0, 0, 0, 0);
 }
+int kqueue_create(void) {
+    return (int)raw_syscall(SYS_KQUEUE, 0, 0, 0, 0, 0, 0);
+}
+int kevent(int kq, const kevent_t* changelist, int nchanges,
+           kevent_t* eventlist, int nevents, void* timeout) {
+    return (int)raw_syscall(SYS_KEVENT, kq, (long)changelist, nchanges,
+                            (long)eventlist, nevents, (long)timeout);
+}
+void kqueue_close(int kq) {
+    (void)raw_syscall(SYS_KQUEUE_CLOSE, kq, 0, 0, 0, 0, 0);
+}
+int port_create(unsigned int max_messages) {
+    return (int)raw_syscall(SYS_PORT_CREATE, max_messages, 0, 0, 0, 0, 0);
+}
+int port_destroy(int port) {
+    return (int)raw_syscall(SYS_PORT_DESTROY, port, 0, 0, 0, 0, 0);
+}
+int port_send(int port, const ipc_msg_t* msg) {
+    return (int)raw_syscall(SYS_PORT_SEND, port, (long)msg, 0, 0, 0, 0);
+}
+int port_recv(int port, ipc_msg_t* msg, unsigned int timeout_ms) {
+    return (int)raw_syscall(SYS_PORT_RECV, port, (long)msg, timeout_ms,
+                            0, 0, 0);
+}
+int port_register(const char* name, int port) {
+    return (int)raw_syscall(SYS_PORT_REGISTER, (long)name, port, 0, 0, 0, 0);
+}
+int port_lookup(const char* name) {
+    return (int)raw_syscall(SYS_PORT_LOOKUP, (long)name, 0, 0, 0, 0, 0);
+}
 off_t lseek(int fd, off_t offset, int whence) {
     return (off_t)raw_syscall(SYS_LSEEK, fd, (long)offset, whence, 0, 0, 0);
 }

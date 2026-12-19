@@ -15,6 +15,11 @@
 #include <fs/vfs.h>
 
 #include <stdio.h>
+/* MinGW's <stdio.h> defines SYS_OPEN for its CRT; restore the tach ABI name. */
+#ifdef _SYS_OPEN
+#undef SYS_OPEN
+#define SYS_OPEN 5
+#endif
 #include <mm/pmm.h>
 /* kheap.c (linked in for blk.c / fat32.c, which syscall.c now references)
  * needs the page allocator; these tests never allocate through it. */

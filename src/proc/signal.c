@@ -49,7 +49,7 @@ int signal_send(pid_t pid, int signal) {
     }
     if (signal == SIGCONT && process->state == PROCESS_STATE_STOPPED) {
         process->state = PROCESS_STATE_RUNNING;
-        scheduler_add(process);
+        (void)scheduler_add(process);
     }
     process->signal_pending |= signal_bit(signal);
     if (process->state == PROCESS_STATE_BLOCKED) scheduler_wake(process);

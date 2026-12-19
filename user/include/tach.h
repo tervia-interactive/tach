@@ -39,10 +39,77 @@ typedef long off_t;
 #define SYS_GETCWD 183
 #define SYS_MMAP 90
 #define SYS_MUNMAP 91
+#define SYS_KQUEUE 200
+#define SYS_KEVENT 201
+#define SYS_KQUEUE_CLOSE 202
+#define SYS_PORT_CREATE 210
+#define SYS_PORT_DESTROY 211
+#define SYS_PORT_SEND 212
+#define SYS_PORT_RECV 213
+#define SYS_PORT_REGISTER 214
+#define SYS_PORT_LOOKUP 215
+
+/* Kernel message port ABI (include/kernel/ipc.h). */
+#define IPC_MSG_SIZE_MAX 4096
+
+typedef struct ipc_msg_header {
+    unsigned int sender_pid;
+    unsigned int msg_type;
+    unsigned int data_size;
+    unsigned long long timestamp;
+} ipc_msg_header_t;
+
+#define IPC_MSG_DATA_MAX (IPC_MSG_SIZE_MAX - sizeof(ipc_msg_header_t))
+
+typedef struct ipc_msg {
+    ipc_msg_header_t header;
+    unsigned char data[IPC_MSG_DATA_MAX];
+} ipc_msg_t;
+
+#define PORT_TIMEOUT_INFINITE ((unsigned int)-1)
+
+int port_create(unsigned int max_messages);
+int port_destroy(int port);
+int port_send(int port, const ipc_msg_t* msg);
+int port_recv(int port, ipc_msg_t* msg, unsigned int timeout_ms);
+int port_register(const char* name, int port);
+int port_lookup(const char* name);
+
+/* kqueue ABI: identical layout to include/kernel/kqueue.h. `ident` is an fd
+ * for read/write filters, milliseconds for timer filters and a signal number
+ * for signal filters. */
+#define EVFILT_READ 1
+#define EVFILT_WRITE 2
+#define EVFILT_TIMER 3
+#define EVFILT_SIGNAL 4
+#define EVFILT_PROC 5
+
+#define EV_ADD 0x0001
+#define EV_DELETE 0x0002
+#define EV_ENABLE 0x0004
+#define EV_DISABLE 0x0008
+#define EV_ONESHOT 0x0010
+#define EV_CLEAR 0x0020
+
+typedef struct kevent {
+    __UINTPTR_TYPE__ ident;
+    __INT16_TYPE__ filter;
+    __UINT16_TYPE__ flags;
+    __UINT32_TYPE__ fflags;
+    __INTPTR_TYPE__ data;
+    void* udata;
+} kevent_t;
+
+int kqueue_create(void);
+int kevent(int kq, const kevent_t* changelist, int nchanges,
+           kevent_t* eventlist, int nevents, void* timeout);
+void kqueue_close(int kq);
 
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
+
+#define WNOHANG 1
 
 /* Flags de open() (mesmos valores de fs/vfs.h). */
 #define O_RDONLY 0x0000

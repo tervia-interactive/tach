@@ -38,4 +38,9 @@ int port_recv(port_handle_t port, ipc_msg_t* msg, uint32_t timeout_ms);
 /* Clone port rights */
 int port_clone_rights(port_handle_t src, port_handle_t dst, uint32_t rights);
 
+/* Global name registry (bootstrap server). Returns 0, -EINVAL,
+ * -ENAMETOOLONG or -ENOSPC. Lookup returns the handle or (port_handle_t)-1. */
+int port_register_name(const char* name, port_handle_t port);
+port_handle_t port_lookup_name(const char* name);
+
 #endif /* _KERNEL_PORT_H */
