@@ -90,6 +90,8 @@ jobs:
         else
           qemu=qemu-system-x86_64
         fi
+        # Explicit UP and SMP boots: the 0.0.13 bugs only showed up when the
+        # kernel actually booted (1 GiB page tables, scheduler races).
         for cfg in "1 128M" "4 512M" "2 3G"; do
           set -- $cfg
           # i686 cannot address more than ~3 GiB; x86_64 covers the high-RAM case
@@ -98,6 +100,10 @@ jobs:
             -display none -serial stdio -no-reboot -smp "$1" -m "$2" \
             > boot-$1-$2.log 2>&1 || true
           cat boot-$1-$2.log
+          if ! grep -F "PID 1 executing /sbin/init in userspace" boot-$1-$2.log; then
+            echo "::error::boot matrix ($1 CPU, $2) never reached PID 1"
+            exit 1
+          fi
           if ! grep -F "tach userspace shell" boot-$1-$2.log; then
             echo "::error::boot matrix ($1 CPU, $2) never reached the shell"
             exit 1
