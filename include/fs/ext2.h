@@ -1,5 +1,5 @@
 /*
- * fs/ext2.h - ext2 (rev 0/1) read-only driver
+ * fs/ext2.h - ext2 (rev 0/1) driver, read and write
  * Copyright 2026 Tervia Interactive™
  * Licensed under Apache License 2.0
  *
@@ -9,8 +9,12 @@
  *   2. Adaptador para `struct vnode` (ext2_vnode_open). A integracao com a
  *      tabela de montagem do VFS fica em ext2_vfs_mount.
  *
- * Somente leitura: arquivos regulares e diretorios. Escrita devolve -EROFS.
- * Sem links simbolicos (ext2_vnode_open devolve -ENOTSUP).
+ * Escrita completa: criacao/remocao de arquivos e diretorios, rename,
+ * symlink (rapido e lento), truncate, alocacao de blocos (bitmap, por
+ * grupo, com preferencia pelo grupo do inode) e de inodes, indirecao
+ * simples/dupla/tripla, contadores do superbloco e dos descritores de
+ * grupo, i_blocks em setores de 512 bytes, dtime e permissoes
+ * dono/grupo/outros validadas contra o processo corrente.
  */
 #ifndef _FS_EXT2_H
 #define _FS_EXT2_H
@@ -25,13 +29,17 @@ struct ext2_vol;                    /* opaco */
 
 /* Inode em memoria. `size` cobre i_size (e i_size_high em arquivos
  * regulares). `blocks` e i_block[15]: 12 diretos, 1 indireto simples, 1
- * duplo e 1 triplo. */
+ * duplo e 1 triplo. `sectors512` espelha i_blocks (setores de 512 bytes) e
+ * uid/gid espelham i_uid/i_gid. */
 struct ext2_inode {
     uint32_t ino;
     uint16_t mode;
     uint16_t links;
     uint64_t size;
     uint32_t blocks[15];
+    uint16_t uid;
+    uint16_t gid;
+    uint32_t sectors512;
 };
 
 /* Entrada de diretorio. `mode` e o modo do inode apontado (necessario para
@@ -43,38 +51,56 @@ struct ext2_dirent {
 };
 
 /* ------------------------------------------------------------- volume */
-/* Valida o superbloco (offset 1024), os descritores de grupo e o inode
- * raiz. -ENOEXEC se nao for ext2, -EINVAL para geometria invalida,
- * -ENOTSUP para recursos nao suportados, -EIO para estruturas corrompidas. */
 int ext2_mount(struct blkdev* dev, struct ext2_vol** out);
-/* -EBUSY enquanto houver vnodes abertos; senao libera o volume. */
 int ext2_unmount(struct ext2_vol* vol);
-/* Somente leitura: nada a gravar. 0 ou -EINVAL. */
+/* Flush do cache de setores do dispositivo. */
 int ext2_sync(struct ext2_vol* vol);
 
 /* ------------------------------------------------- arquivos/diretorios */
-/* `path` e relativo a raiz do volume ("a/b" ou "/a/b"); "" e "/" = raiz.
- * "." e ".." sao aceitos. -ENOENT, -ENOTDIR, -ENAMETOOLONG, -EIO (corrompido)
- * ou erro de bloco. */
 int ext2_lookup(struct ext2_vol* vol, const char* path, struct ext2_inode* out);
-/* Le ate `count` bytes a partir de `offset`. Devolve bytes lidos (0 no fim do
- * arquivo) ou -errno; leitura parcial devolve a contagem parcial. */
 ssize_t ext2_read(struct ext2_vol* vol, const struct ext2_inode* inode,
                   uint64_t offset, void* buf, size_t count);
-/* Entrada `index` (0,1,...) de um diretorio; "." e ".." nao sao listados.
- * 1 = preenchida, 0 = fim, -errno em erro. */
+/* Escreve `count` bytes em `offset`, alocando blocos (diretos e indiretos
+ * ate o triplo) conforme necessario; arquivos esparsoos continuam esparsoos
+ * (buracos leem zero). Atualiza size e i_blocks. -ENOSPC sem blocos. */
+ssize_t ext2_write(struct ext2_vol* vol, struct ext2_inode* inode,
+                   uint64_t offset, const void* buf, size_t count);
+/* Muda o tamanho: encolher libera blocos de dados e indiretos; crescer so
+ * move o EOF (buraco). */
+int ext2_truncate(struct ext2_vol* vol, struct ext2_inode* inode,
+                  uint64_t new_size);
 int ext2_readdir(struct ext2_vol* vol, const struct ext2_inode* dir,
                  size_t index, struct ext2_dirent* out);
 
+/* ------------------------------------------------ operacoes de diretorio */
+/* `path` relativo a raiz. Cria arquivo vazio (0644 & ~umask do processo).
+ * `out` opcional recebe o inode criado. */
+int ext2_create(struct ext2_vol* vol, const char* path,
+                struct ext2_inode* out);
+int ext2_mkdir(struct ext2_vol* vol, const char* path);   /* 0755 */
+int ext2_rmdir(struct ext2_vol* vol, const char* path);   /* -ENOTEMPTY */
+int ext2_unlink(struct ext2_vol* vol, const char* path);  /* -EISDIR p/ dir */
+/* Rename/move; destino existente e substituido (arquivo por arquivo,
+ * diretorio vazio por diretorio). -EINVAL mover dir para dentro de si. */
+int ext2_rename(struct ext2_vol* vol, const char* old_path,
+                const char* new_path);
+/* Cria symlink; alvos <= 60 bytes usam symlink rapido (inline). */
+int ext2_symlink(struct ext2_vol* vol, const char* path, const char* target);
+/* Le o alvo do symlink para `buf`; devolve o tamanho (sem NUL) ou -errno. */
+int ext2_readlink(struct ext2_vol* vol, const char* path, char* buf,
+                  size_t size);
+
+/* --------------------------------------------------------- metadados */
+int ext2_chmod(struct ext2_vol* vol, const char* path, uint16_t mode);
+int ext2_chown(struct ext2_vol* vol, const char* path, uint16_t uid,
+               uint16_t gid);
+/* Permissao (r=4, w=2, x=1) do processo corrente sobre o inode: 1 permite. */
+int ext2_permitted(const struct ext2_inode* inode, int want);
+
 /* ---------------------------------------------------- adaptador vnode */
-/* Abre `path` (relativo a raiz do volume). Escrita/O_TRUNC/O_CREAT de arquivo
- * inexistente devolvem -EROFS (diretorio com escrita: -EISDIR). O vnode e
- * alocado no heap e liberado pelo hook `release` quando o contador de
- * descritores chega a zero (open conta 1; `dup` soma; `release` subtrai). */
 struct vnode* ext2_vnode_open(struct ext2_vol* vol, const char* path,
                               int flags, int* error);
 
-/* Monta `dev` (ext2) em `mount_path` na tabela de montagem do VFS. */
 int ext2_vfs_mount(struct blkdev* dev, const char* mount_path);
 
 #endif /* _FS_EXT2_H */
