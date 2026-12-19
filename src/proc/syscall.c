@@ -3,6 +3,7 @@
 #include <kernel/string.h>
 #include <proc/syscall.h>
 #include <proc/process.h>
+#include <proc/scheduler.h>
 #include <proc/fd.h>
 #include <proc/pipe.h>
 #include <fs/vfs.h>
@@ -17,6 +18,7 @@
 #if TACH_FEATURE_BLOCK
 #include <fs/ext2.h>
 #include <fs/fat32.h>
+#include <fs/tachfs.h>
 #endif
 
 static syscall_handler_t g_syscalls[SYSCALL_TABLE_SIZE];
@@ -769,7 +771,7 @@ static long sys_mount(uint64_t source, uint64_t target, uint64_t fstype,
                                            (const char*)(uintptr_t)fstype);
         if (result < 0) return result;
         if (strcmp(type, "fat32") != 0 && strcmp(type, "vfat") != 0 &&
-            strcmp(type, "ext2") != 0)
+            strcmp(type, "ext2") != 0 && strcmp(type, "tachfs") != 0)
             return -ENOTSUP;
     }
     char src[256], dst[256];
@@ -781,6 +783,7 @@ static long sys_mount(uint64_t source, uint64_t target, uint64_t fstype,
     struct blkdev* dev = blk_find(src + 5);
     if (!dev) return -ENODEV;
     if (strcmp(type, "ext2") == 0) return ext2_vfs_mount(dev, dst);
+    if (strcmp(type, "tachfs") == 0) return tachfs_vfs_mount(dev, dst);
     if (type[0]) return fat32_vfs_mount(dev, dst);
     /* No type given: keep FAT32 as the default, but fall back to ext2 when
      * the volume is not FAT. */
@@ -995,6 +998,23 @@ static long sys_recv(uint64_t fd, uint64_t buffer, uint64_t length,
     return copied < 0 ? copied : result;
 }
 
+static long sys_setpriority(uint64_t pid, uint64_t nice_value, uint64_t u3,
+                            uint64_t u4, uint64_t u5, uint64_t u6) {
+    (void)u3; (void)u4; (void)u5; (void)u6;
+    struct process* proc = pid ? process_get((pid_t)pid)
+                               : process_get_current();
+    if (!proc) return -ESRCH;
+    return scheduler_set_nice(proc, (int)nice_value);
+}
+
+static long sys_getpriority(uint64_t pid, uint64_t u2, uint64_t u3,
+                            uint64_t u4, uint64_t u5, uint64_t u6) {
+    (void)u2; (void)u3; (void)u4; (void)u5; (void)u6;
+    struct process* proc = pid ? process_get((pid_t)pid)
+                               : process_get_current();
+    return proc ? (long)proc->nice : -ESRCH;
+}
+
 void syscall_init(void) {
     memset(g_syscalls, 0, sizeof(g_syscalls));
     syscall_register(SYS_EXIT, sys_exit);
@@ -1043,6 +1063,8 @@ void syscall_init(void) {
     syscall_register(SYS_CONNECT, sys_connect);
     syscall_register(SYS_SEND, sys_send);
     syscall_register(SYS_RECV, sys_recv);
+    syscall_register(SYS_SETPRIORITY, sys_setpriority);
+    syscall_register(SYS_GETPRIORITY, sys_getpriority);
 }
 
 long syscall_dispatch(int num, uint64_t arg1, uint64_t arg2, uint64_t arg3,
@@ -1107,6 +1129,8 @@ const char* syscall_name(int num) {
         case SYS_CONNECT: return "connect";
         case SYS_SEND: return "send";
         case SYS_RECV: return "recv";
+        case SYS_SETPRIORITY: return "setpriority";
+        case SYS_GETPRIORITY: return "getpriority";
         default: return NULL;
     }
 }

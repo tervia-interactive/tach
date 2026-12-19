@@ -62,6 +62,8 @@
 #define SYS_CONNECT     222
 #define SYS_SEND        223
 #define SYS_RECV        224
+#define SYS_SETPRIORITY 225
+#define SYS_GETPRIORITY 226
 
 #define SEEK_SET        0
 #define SEEK_CUR        1

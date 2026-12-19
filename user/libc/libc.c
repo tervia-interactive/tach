@@ -121,6 +121,12 @@ int send(int fd, const void* data, size_t length) {
 int recv(int fd, void* data, size_t length) {
     return (int)raw_syscall(SYS_RECV, fd, (long)data, (long)length, 0, 0, 0);
 }
+int setpriority(int pid, int nice_value) {
+    return (int)raw_syscall(SYS_SETPRIORITY, pid, nice_value, 0, 0, 0, 0);
+}
+int getpriority(int pid) {
+    return (int)raw_syscall(SYS_GETPRIORITY, pid, 0, 0, 0, 0, 0);
+}
 off_t lseek(int fd, off_t offset, int whence) {
     return (off_t)raw_syscall(SYS_LSEEK, fd, (long)offset, whence, 0, 0, 0);
 }

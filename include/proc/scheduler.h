@@ -25,5 +25,9 @@ void scheduler_finish_switch(void);
 void scheduler_context_switch(struct process* from, struct process* to);
 void scheduler_block_current(void* reason);
 void scheduler_wake(struct process* proc);
+/* Priority (-20 highest .. 19 lowest) with aging in the picker. */
+int scheduler_set_nice(struct process* proc, int nice);
+int scheduler_get_nice(struct process* proc);
+uint64_t scheduler_ticks(void);
 
 #endif /* _PROC_SCHEDULER_H */

@@ -28,7 +28,8 @@ FULL_USERLAND ?= 1
 FULL_BINS := head tail wc cp mv grep hexdump tee seq basename dirname stat nl rev \
         sort uniq cut tr tac find du free xargs cat echo \
         mkdir rmdir sync mount umount rm touch cmp ls comm paste ps forktest \
-        bootstrapd tachd svc ifconfig ping fbtest tcptest compositor wdemo
+        bootstrapd tachd svc ifconfig ping fbtest tcptest compositor wdemo \
+        nslookup wget
 ifeq ($(FULL_USERLAND),1)
 BINS := $(FULL_BINS)
 else
@@ -79,11 +80,12 @@ $(BUILD)/bin_%: $(BUILD)/bin_%.o $(LIBOBJS) user.ld
 .SECONDARY: $(patsubst %,$(BUILD)/bin_%.o,$(BINS))
 
 $(BUILD)/initrd.tar: $(BUILD)/init $(BUILD)/sh $(patsubst %,$(BUILD)/bin_%,$(BINS))
-	@mkdir -p $(ROOTFS)/sbin $(ROOTFS)/bin
+	@mkdir -p $(ROOTFS)/sbin $(ROOTFS)/bin $(ROOTFS)/etc
 	cp $(BUILD)/init $(ROOTFS)/sbin/init
 	cp $(BUILD)/sh $(ROOTFS)/bin/sh
+	cp etc/services.conf $(ROOTFS)/etc/services.conf
 	for b in $(BINS); do cp $(BUILD)/bin_$$b $(ROOTFS)/bin/$$b || exit 1; done
-	tar --format=ustar -cf $@ -C $(ROOTFS) sbin bin
+	tar --format=ustar -cf $@ -C $(ROOTFS) sbin bin etc
 
 clean:
 	rm -rf $(BUILD) $(ROOTFS)

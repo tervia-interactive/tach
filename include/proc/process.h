@@ -70,6 +70,8 @@ struct process {
     struct process* wait_next; /* next waiter in a semaphore queue */
     bool wait_granted;         /* a semaphore permit was handed to us */
     bool destroy_pending;      /* reaped while still on a CPU; freed on switch */
+    int nice;                  /* -20 (highest) .. 19 (lowest) */
+    uint64_t last_run_tick;    /* scheduler aging */
 };
 
 void process_init(void);

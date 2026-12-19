@@ -53,6 +53,8 @@ typedef long off_t;
 #define SYS_CONNECT 222
 #define SYS_SEND 223
 #define SYS_RECV 224
+#define SYS_SETPRIORITY 225
+#define SYS_GETPRIORITY 226
 
 /* Network socket ABI (include/net/net.h). */
 #define AF_INET 2
@@ -73,6 +75,9 @@ int bind(int fd, const struct net_sockaddr* address);
 int connect(int fd, const struct net_sockaddr* address);
 int send(int fd, const void* data, size_t length);
 int recv(int fd, void* data, size_t length);
+/* nice value: -20 (highest priority) .. 19 (lowest); pid 0 = caller. */
+int setpriority(int pid, int nice_value);
+int getpriority(int pid);
 
 /* Kernel message port ABI (include/kernel/ipc.h). */
 #define IPC_MSG_SIZE_MAX 4096

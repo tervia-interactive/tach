@@ -28,6 +28,25 @@ static spinlock_t g_balance_lock;
  * cleared once the *incoming* context is running, because until task_switch()
  * has saved the old stack pointer another CPU must not resume it. */
 static struct process* volatile g_switched_from[MAX_CPUS];
+/* Monotonic scheduler time (timer ticks) used for priority aging. */
+static uint64_t g_scheduler_ticks;
+
+#define SCHED_AGING_PERIOD 50u  /* ticks of waiting per priority level */
+#define SCHED_AGING_MAX    20u  /* at most 20 levels of boost */
+
+uint64_t scheduler_ticks(void) { return g_scheduler_ticks; }
+
+int scheduler_set_nice(struct process* proc, int nice) {
+    if (!proc) return -EINVAL;
+    if (nice < -20) nice = -20;
+    if (nice > 19) nice = 19;
+    proc->nice = nice;
+    return 0;
+}
+
+int scheduler_get_nice(struct process* proc) {
+    return proc ? proc->nice : 0;
+}
 
 #ifndef TACH_HOST_TEST
 extern void task_switch(uintptr_t* old_stack, uintptr_t* new_stack);
@@ -46,6 +65,7 @@ void scheduler_finish_switch(void) {
 
 void scheduler_init(void) {
     memset(g_runqueues, 0, sizeof(g_runqueues));
+    g_scheduler_ticks = 0;
     spinlock_init(&g_balance_lock);
     for (size_t cpu = 0; cpu < MAX_CPUS; cpu++) {
         spinlock_init(&g_runqueues[cpu].lock);
@@ -141,16 +161,36 @@ struct process* scheduler_pick_next(void) {
         spinlock_unlock(&queue->lock);
         return NULL;
     }
-    for (size_t checked = 0; checked < queue->count; checked++) {
-        struct process* proc = queue->processes[queue->next++];
-        if (queue->next >= queue->count) queue->next = 0;
-        if (proc && proc->state == PROCESS_STATE_RUNNING && !proc->on_cpu) {
-            spinlock_unlock(&queue->lock);
-            return proc;
+    /* Highest effective priority wins: base (nice) minus an aging boost
+     * proportional to how long the process has waited. Ties rotate from
+     * queue->next, so equal-priority processes stay round-robin. */
+    struct process* best = NULL;
+    size_t best_index = 0;
+    uint64_t best_score = 0;
+    for (size_t offset = 0; offset < queue->count; offset++) {
+        size_t index = (queue->next + offset) % queue->count;
+        struct process* proc = queue->processes[index];
+        if (!proc || proc->state != PROCESS_STATE_RUNNING || proc->on_cpu)
+            continue;
+        uint64_t waited = g_scheduler_ticks >= proc->last_run_tick
+            ? g_scheduler_ticks - proc->last_run_tick : 0;
+        uint64_t boost = waited / SCHED_AGING_PERIOD;
+        if (boost > SCHED_AGING_MAX) boost = SCHED_AGING_MAX;
+        int base = proc->nice + 20; /* 0 (best) .. 39 */
+        uint64_t score = base > 0 && (uint64_t)base > boost
+            ? (uint64_t)base - boost : 0;
+        if (!best || score < best_score) {
+            best = proc;
+            best_index = index;
+            best_score = score;
         }
     }
+    if (best) {
+        queue->next = (best_index + 1) % queue->count;
+        best->last_run_tick = g_scheduler_ticks;
+    }
     spinlock_unlock(&queue->lock);
-    return NULL;
+    return best;
 }
 
 void scheduler_context_switch(struct process* from, struct process* to) {
@@ -214,6 +254,7 @@ void scheduler_wake(struct process* proc) {
 }
 
 void scheduler_tick(void) {
+    g_scheduler_ticks++;
     struct process* current = process_get_current();
     if (current) current->runtime_ticks++;
     scheduler_yield();
