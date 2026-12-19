@@ -40,6 +40,7 @@
 #include <drivers/block/ahci.h>
 #include <drivers/block/ata.h>
 #include <drivers/block/blk.h>
+#include <drivers/char/rtc.h>
 #include <term/tty.h>
 #include <term/vterm.h>
 #include <term/shell.h>
@@ -50,7 +51,6 @@
  * drivers/char/rtc.h still describe an older API). Declare the actual
  * symbols here rather than silently picking up an implicit declaration. */
 extern int keyboard_ps2_init(void);
-extern void rtc_cmos_init(void);
 
 /* Declared in arch/x86_64/idt.c - no shared header exists for it (it's
  * arch-specific and every other arch has its own, incompatible IDT
@@ -226,6 +226,11 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
 
     klog_info("rtc", "cmos: registering real-time clock");
     rtc_cmos_init();
+#if TACH_FEATURE_BLOCK
+    /* FAT directory entries carry a wall-clock date/time; until now they
+     * used a hardcoded 2026-01-01. The CMOS RTC is available from here on. */
+    fat32_set_clock(rtc_fat_time);
+#endif
 
     klog_info("term", "tty0: allocating line discipline buffer");
     tty_init(&g_tty0);
