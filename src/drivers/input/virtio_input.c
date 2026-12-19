@@ -11,6 +11,8 @@
  */
 #include <drivers/input/virtio_input.h>
 #include <drivers/input/keyboard.h>
+#include <fs/devfs.h>
+#include <fs/vfs.h>
 #include <hw/pci.h>
 #include <hal/io.h>
 #include <hal/paging.h>
@@ -96,6 +98,45 @@ static struct virtio_input_device g_device;
 static bool g_shift;
 static bool g_caps;
 
+/* Event queue for /dev/input/event0 (EV_KEY/EV_REL/EV_ABS/buttons). */
+#define INPUT_EVENT_QUEUE 64
+struct input_event_record {
+    uint16_t type;
+    uint16_t code;
+    int32_t value;
+};
+static struct input_event_record g_events[INPUT_EVENT_QUEUE];
+static uint8_t g_event_head;
+static uint8_t g_event_tail;
+
+static void queue_event(uint16_t type, uint16_t code, int32_t value) {
+    uint8_t next = (uint8_t)((g_event_tail + 1) % INPUT_EVENT_QUEUE);
+    if (next == g_event_head) return; /* full: drop */
+    g_events[g_event_tail].type = type;
+    g_events[g_event_tail].code = code;
+    g_events[g_event_tail].value = value;
+    g_event_tail = next;
+}
+
+static ssize_t input_event_read(struct vnode* vnode, void* buffer,
+                                size_t count, int64_t offset) {
+    (void)vnode; (void)offset;
+    if (!buffer) return -EINVAL;
+    size_t copied = 0;
+    while (g_event_head != g_event_tail &&
+           copied + sizeof(struct input_event_record) <= count) {
+        memcpy((uint8_t*)buffer + copied, &g_events[g_event_head],
+               sizeof(struct input_event_record));
+        g_event_head = (uint8_t)((g_event_head + 1) % INPUT_EVENT_QUEUE);
+        copied += sizeof(struct input_event_record);
+    }
+    return copied ? (ssize_t)copied : -EAGAIN;
+}
+
+static struct vnode_ops g_input_event_ops = {
+    .read = input_event_read
+};
+
 static uint8_t common_read8(struct virtio_input_device* device, size_t offset) {
     return device->common[offset];
 }
@@ -162,7 +203,10 @@ static char decode_key(uint16_t code, bool shift, bool caps) {
 }
 
 static void handle_event(const struct virtio_input_event* event) {
-    if (event->type != 1) return; /* EV_KEY */
+    /* Every event (keys, relative/absolute motion, buttons) is visible to
+     * userland through /dev/input/event0. */
+    queue_event(event->type, event->code, (int32_t)event->value);
+    if (event->type != 1) return; /* keyboard decoding is EV_KEY only */
     if (event->code == 42 || event->code == 54) {
         g_shift = event->value != 0;
         return;
@@ -369,6 +413,7 @@ int virtio_input_init(void) {
         device->notify_multiplier * device->notify_offset) = 0;
 
     device->present = true;
+    (void)devfs_register_device("input/event0", &g_input_event_ops);
     klog_info("virtio", "virtio-input keyboard ready");
     return 1;
 }

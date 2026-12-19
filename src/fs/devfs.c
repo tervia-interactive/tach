@@ -82,7 +82,7 @@ struct vnode* devfs_lookup(const char* path) {
     if (!path || strncmp(path, DEVFS_PREFIX, DEVFS_PREFIX_LENGTH) != 0)
         return NULL;
     const char* name = path + DEVFS_PREFIX_LENGTH;
-    if (!*name || strchr(name, '/')) return NULL;
+    if (!*name) return NULL; /* nested names like input/event0 are allowed */
     spinlock_lock(&g_devfs_lock);
     struct vnode* result = NULL;
     for (size_t i = 0; i < g_device_count; i++) {
