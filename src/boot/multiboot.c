@@ -2,6 +2,7 @@
 #include <boot/multiboot1.h>
 #include <boot/multiboot2.h>
 #include <hal/mm.h>
+#include <kernel/string.h>
 
 #define MULTIBOOT_MAX_MODULES 16
 struct boot_module {
@@ -11,6 +12,7 @@ struct boot_module {
 };
 static struct boot_module g_modules[MULTIBOOT_MAX_MODULES];
 static size_t g_module_count;
+static struct multiboot_framebuffer g_framebuffer;
 
 static void remember_module(uintptr_t start, uintptr_t end, const char* name) {
     if (end <= start || g_module_count >= MULTIBOOT_MAX_MODULES) return;
@@ -62,6 +64,15 @@ static int parse_multiboot1(uintptr_t address) {
                            MEM_REGION_USABLE) == 0) {
             regions++;
         }
+    }
+
+    if (info->flags & MULTIBOOT1_INFO_FRAMEBUFFER) {
+        g_framebuffer.address = info->framebuffer_addr;
+        g_framebuffer.pitch = info->framebuffer_pitch;
+        g_framebuffer.width = info->framebuffer_width;
+        g_framebuffer.height = info->framebuffer_height;
+        g_framebuffer.bpp = info->framebuffer_bpp;
+        g_framebuffer.type = info->framebuffer_type;
     }
 
     if (info->flags & MULTIBOOT1_INFO_MODULES) {
@@ -121,6 +132,16 @@ static int parse_multiboot2(uintptr_t address) {
                 }
                 entry_cursor += mmap->entry_size;
             }
+        } else if (tag->type == MULTIBOOT2_TAG_TYPE_FRAMEBUFFER &&
+                   tag->size >= sizeof(struct multiboot2_tag_framebuffer)) {
+            const struct multiboot2_tag_framebuffer* framebuffer =
+                (const struct multiboot2_tag_framebuffer*)tag;
+            g_framebuffer.address = framebuffer->framebuffer_addr;
+            g_framebuffer.pitch = framebuffer->framebuffer_pitch;
+            g_framebuffer.width = framebuffer->framebuffer_width;
+            g_framebuffer.height = framebuffer->framebuffer_height;
+            g_framebuffer.bpp = framebuffer->framebuffer_bpp;
+            g_framebuffer.type = framebuffer->framebuffer_type;
         } else if (tag->type == MULTIBOOT2_TAG_TYPE_MODULE) {
             const struct multiboot2_tag_module* module =
                 (const struct multiboot2_tag_module*)tag;
@@ -140,6 +161,7 @@ static int parse_multiboot2(uintptr_t address) {
 int multiboot_parse(uint32_t magic, uintptr_t info) {
     hal_memmap_reset();
     g_module_count = 0;
+    memset(&g_framebuffer, 0, sizeof(g_framebuffer));
     if (!info) {
         return -1;
     }
@@ -150,6 +172,14 @@ int multiboot_parse(uint32_t magic, uintptr_t info) {
         return parse_multiboot2(info);
     }
     return -1;
+}
+
+int multiboot_get_framebuffer(struct multiboot_framebuffer* out) {
+    if (!out || !g_framebuffer.address || !g_framebuffer.pitch ||
+        !g_framebuffer.width || !g_framebuffer.height)
+        return -1;
+    *out = g_framebuffer;
+    return 0;
 }
 
 size_t multiboot_module_count(void) { return g_module_count; }

@@ -57,6 +57,10 @@ CFLAGS := -ffreestanding -fno-stack-protector -fno-builtin -fno-pic -fno-pie -Wa
 CFLAGS += -I$(CURDIR)/include
 CFLAGS += -O2 -DNDEBUG
 CFLAGS += -DTACH_FEATURE_BLOCK=$(TACH_BLOCK_LAYER)
+ifeq ($(PROFILE),desktop)
+# Ask the bootloader to hand over a linear framebuffer.
+CFLAGS += -DTACH_REQUEST_FRAMEBUFFER
+endif
 
 # Architecture-specific flags
 ifeq ($(ARCH),i686)

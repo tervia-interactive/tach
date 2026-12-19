@@ -4,8 +4,17 @@
 .section .multiboot, "a"
 .align 4
 .long 0x1BADB002
+#ifdef TACH_REQUEST_FRAMEBUFFER
+.long 0x00000004
+.long -(0x1BADB002 + 0x00000004)
+.long 0          # mode type: linear graphics
+.long 1024       # preferred width
+.long 768        # preferred height
+.long 32         # preferred depth
+#else
 .long 0x00000000
 .long -(0x1BADB002 + 0x00000000)
+#endif
 
 .section .bss
 .align 16

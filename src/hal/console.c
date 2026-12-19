@@ -7,6 +7,11 @@
 #include <hal/console.h>
 #include <kernel/spinlock.h>
 
+/* Weak fallbacks: host tests and builds without fb.c keep the VGA text
+ * console. fb.c provides the strong versions. */
+__attribute__((weak)) bool fb_console_available(void) { return false; }
+__attribute__((weak)) void fb_console_putchar(char c) { (void)c; }
+__attribute__((weak)) void fb_console_clear(void) { }
 #if (defined(__i386__) || defined(__x86_64__)) && !defined(TACH_HOST_TEST)
 #include <drivers/char/serial.h>
 #include <drivers/input/keyboard.h>
@@ -28,10 +33,11 @@ void hal_console_early_init(void) {
 }
 
 void hal_console_putchar(char c) {
-    /* VGA is the primary, on-screen console. Serial is mirrored too so
-     * headless QEMU runs (-nographic / -serial stdio) still capture the
-     * boot log. */
-    vga_putc(c);
+    /* Prefer the graphical console when a linear framebuffer is active;
+     * otherwise write to VGA text memory. Serial is mirrored in both cases
+     * so headless QEMU runs (-nographic / -serial stdio) capture the log. */
+    if (fb_console_available()) fb_console_putchar(c);
+    else vga_putc(c);
     serial_putchar(c);
 }
 
@@ -44,7 +50,8 @@ void hal_console_write(const char* str, size_t len) {
 }
 
 void hal_console_clear(void) {
-    vga_clear();
+    if (fb_console_available()) fb_console_clear();
+    else vga_clear();
 }
 
 int hal_console_input_available(void) {

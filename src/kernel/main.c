@@ -41,6 +41,7 @@
 #include <drivers/block/ata.h>
 #include <drivers/block/blk.h>
 #include <drivers/char/rtc.h>
+#include <drivers/video/fb.h>
 #include <term/tty.h>
 #include <term/vterm.h>
 #include <term/shell.h>
@@ -163,6 +164,10 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
 
     klog_info("vfs", "registering virtual filesystem switch");
     vfs_init();
+    /* Switch to the graphical console before the initrd/userland starts, when
+     * the bootloader provided a linear framebuffer. */
+    if (fb_init() < 0)
+        klog_info("fb", "no linear framebuffer; keeping VGA text console");
     const void* initrd_address;
     size_t initrd_size;
     if (multiboot_get_module(0, &initrd_address, &initrd_size, NULL) == 0) {

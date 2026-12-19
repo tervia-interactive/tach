@@ -13,6 +13,7 @@
 #define MULTIBOOT1_INFO_MEMORY  (1u << 0)
 #define MULTIBOOT1_INFO_MODULES (1u << 3)
 #define MULTIBOOT1_INFO_MMAP    (1u << 6)
+#define MULTIBOOT1_INFO_FRAMEBUFFER (1u << 12)
 
 struct multiboot1_info {
     uint32_t flags;
@@ -30,6 +31,13 @@ struct multiboot1_info {
     uint32_t config_table;
     uint32_t boot_loader_name;
     uint32_t apm_table;
+    uint64_t framebuffer_addr;
+    uint32_t framebuffer_pitch;
+    uint32_t framebuffer_width;
+    uint32_t framebuffer_height;
+    uint8_t framebuffer_bpp;
+    uint8_t framebuffer_type;
+    uint8_t color_info[6];
 } __attribute__((packed));
 
 struct multiboot1_mmap_entry {
