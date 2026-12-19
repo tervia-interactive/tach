@@ -14,6 +14,7 @@
 #include <hw/pci.h>
 #include <hal/io.h>
 #include <hal/time.h>
+
 #include <kernel/errno.h>
 #include <kernel/klog.h>
 #include <kernel/string.h>
@@ -148,6 +149,22 @@ static int ahci_port_start(struct ahci_device* device) {
     port->cmd &= ~(AHCI_CMD_ST | AHCI_CMD_FRE);
     int result = wait_clear(&port->cmd, AHCI_CMD_CR);
     if (result < 0) return result;
+    (void)wait_clear(&port->cmd, AHCI_CMD_FR);
+
+    /* The firmware/GRUB may have left the port mid-command. Issue a COMRESET
+     * and wait for the device to come back before reusing the port. */
+    uint32_t sctl = port->sctl;
+    port->sctl = (sctl & ~0x0Fu) | 0x01u;
+    for (volatile uint32_t spin = 0; spin < 1000000u; spin++) {}
+    port->sctl = sctl & ~0x0Fu;
+    for (int attempt = 0; attempt < 200; attempt++) {
+        if ((port->ssts & 0x0Fu) == 3u) break;
+        hal_timer_sleep(1);
+    }
+    if ((port->ssts & 0x0Fu) != 3u) return -ENODEV;
+    uint32_t pending = port->is;
+    port->is = pending;
+    port->serr = port->serr;
 
     device->command_list = pmm_alloc_pages(1);
     device->command_table = pmm_alloc_pages(1);
