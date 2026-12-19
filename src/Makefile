@@ -81,6 +81,14 @@ CFLAGS := -ffreestanding -fno-stack-protector -fno-builtin \
           -Wall -Wextra -nostdlib -nodefaultlibs \
           -I$(INCLUDE_DIR) $(ARCH_CFLAGS) -O2 -DNDEBUG
 
+# The assignment above replaces Config.mk's CFLAGS, so feature switches from
+# the profile have to be re-applied here (otherwise every kernel silently
+# behaves like the core profile).
+CFLAGS += -DTACH_FEATURE_BLOCK=$(TACH_BLOCK_LAYER)
+ifeq ($(PROFILE),desktop)
+CFLAGS += -DTACH_REQUEST_FRAMEBUFFER
+endif
+
 ifdef TACH_TEST
 CFLAGS += -DTACH_TEST
 endif
