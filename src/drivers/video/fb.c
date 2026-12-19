@@ -246,7 +246,10 @@ int fb_init(void) {
     }
     g_console_ready = true;
     fb_console_clear();
-    (void)devfs_register_device("fb0", &g_fb_ops);
+    /* Registered as a regular vnode so lseek() works and userland can blit
+     * at arbitrary offsets (the compositor needs that). */
+    struct vnode* node = devfs_create_device("fb0", VNODE_FILE, NULL);
+    if (node) node->ops = &g_fb_ops;
     klog_info("fb", "linear framebuffer %ux%u %u bpp, /dev/fb0",
               (unsigned)g_info.width, (unsigned)g_info.height,
               (unsigned)g_info.bpp);
