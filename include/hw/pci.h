@@ -50,6 +50,12 @@ void pci_init(void);
 uint32_t pci_read_config(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset);
 void pci_write_config(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset, uint32_t value);
 struct pci_device* pci_find_device(uint16_t vendor_id, uint16_t device_id);
+/* index-th device with the given class/subclass (prog_if is matched when
+ * non-negative). NULL when there is no such device. */
+struct pci_device* pci_find_class(uint8_t class_code, uint8_t subclass,
+                                  int index);
 void pci_enumerate_devices(void);
+size_t pci_device_count(void);
+struct pci_device* pci_device_at(size_t index);
 
 #endif /* _HW_PCI_H */

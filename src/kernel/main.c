@@ -51,7 +51,6 @@
  * symbols here rather than silently picking up an implicit declaration. */
 extern int keyboard_ps2_init(void);
 extern void rtc_cmos_init(void);
-extern int pci_scan(void (*callback)(uint32_t));
 
 /* Declared in arch/x86_64/idt.c - no shared header exists for it (it's
  * arch-specific and every other arch has its own, incompatible IDT
@@ -150,9 +149,9 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
     syscall_init();
     klog_info("proc", "syscall: dispatch table ready");
 
-    klog_info("pci", "probing bus 0 for devices");
+    klog_info("pci", "probing PCI buses for devices");
     pci_init();
-    int pci_devices = pci_scan(NULL);
+    int pci_devices = (int)pci_device_count();
     klog_info("pci", "bus scan complete, %d device(s) found", pci_devices);
 
     if (!acpi_get_rsdp())

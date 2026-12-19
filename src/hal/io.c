@@ -24,6 +24,16 @@ void hal_port_out16(uint16_t port, uint16_t val) {
     __asm__ volatile("outw %0, %1" : : "a"(val), "Nd"(port));
 }
 
+uint32_t hal_port_in32(uint16_t port) {
+    uint32_t val;
+    __asm__ volatile("inl %1, %0" : "=a"(val) : "Nd"(port));
+    return val;
+}
+
+void hal_port_out32(uint16_t port, uint32_t val) {
+    __asm__ volatile("outl %0, %1" : : "a"(val), "Nd"(port));
+}
+
 #else
 
 /* No port I/O on non-x86 architectures; hardware there is memory-mapped. */
@@ -43,6 +53,16 @@ uint16_t hal_port_in16(uint16_t port) {
 }
 
 void hal_port_out16(uint16_t port, uint16_t val) {
+    (void)port;
+    (void)val;
+}
+
+uint32_t hal_port_in32(uint16_t port) {
+    (void)port;
+    return 0;
+}
+
+void hal_port_out32(uint16_t port, uint32_t val) {
     (void)port;
     (void)val;
 }
