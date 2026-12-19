@@ -3,6 +3,25 @@
 # Default architecture
 ARCH ?= x86_64
 
+# Build profile: core (kernel + initrd + shell), console (default: + block
+# devices/filesystems/full userland) or desktop (console until the framebuffer,
+# input stack and compositor land). Individual layers can still be overridden.
+PROFILE ?= console
+ifeq ($(PROFILE),core)
+    TACH_BLOCK_LAYER := 0
+    TACH_FULL_USERLAND := 0
+else ifeq ($(PROFILE),console)
+    TACH_BLOCK_LAYER := 1
+    TACH_FULL_USERLAND := 1
+else ifeq ($(PROFILE),desktop)
+    TACH_BLOCK_LAYER := 1
+    TACH_FULL_USERLAND := 1
+else
+    $(error PROFILE must be core, console or desktop (got '$(PROFILE)'))
+endif
+TACH_BLOCK_LAYER ?= 1
+TACH_FULL_USERLAND ?= 1
+
 # Cross-compiler prefix (set by CI, empty for native builds)
 CROSS_COMPILE ?=
 
@@ -37,6 +56,7 @@ OBJDUMP := $(CROSS_COMPILE)objdump
 CFLAGS := -ffreestanding -fno-stack-protector -fno-builtin -fno-pic -fno-pie -Wall -Wextra -nostdlib -nodefaultlibs
 CFLAGS += -I$(CURDIR)/include
 CFLAGS += -O2 -DNDEBUG
+CFLAGS += -DTACH_FEATURE_BLOCK=$(TACH_BLOCK_LAYER)
 
 # Architecture-specific flags
 ifeq ($(ARCH),i686)

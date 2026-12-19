@@ -13,8 +13,10 @@
 #include <kernel/signal.h>
 #include <kernel/userptr.h>
 #include <drivers/block/blk.h>
+#if TACH_FEATURE_BLOCK
 #include <fs/ext2.h>
 #include <fs/fat32.h>
+#endif
 
 static syscall_handler_t g_syscalls[SYSCALL_TABLE_SIZE];
 
@@ -710,14 +712,23 @@ static long sys_sync(uint64_t u1, uint64_t u2, uint64_t u3, uint64_t u4,
                      uint64_t u5, uint64_t u6) {
     (void)u1; (void)u2; (void)u3; (void)u4; (void)u5; (void)u6;
     int result = vfs_sync();
+#if TACH_FEATURE_BLOCK
     int flushed = blk_sync_all();
     return result < 0 ? result : flushed;
+#else
+    return result;
+#endif
 }
 
 /* mount(source, target, fstype): so root. `source` = "/dev/<nome>" (nome do
  * registro de blocos: hda1, ram0...). FAT32 (read/write) and ext2 (read-only). */
 static long sys_mount(uint64_t source, uint64_t target, uint64_t fstype,
                       uint64_t u4, uint64_t u5, uint64_t u6) {
+#if !TACH_FEATURE_BLOCK
+    (void)source; (void)target; (void)fstype;
+    (void)u4; (void)u5; (void)u6;
+    return -ENOTSUP;
+#else
     (void)u4; (void)u5; (void)u6;
     struct process* proc = process_get_current();
     if (!proc || !source || !target) return -EFAULT;
@@ -752,6 +763,7 @@ static long sys_mount(uint64_t source, uint64_t target, uint64_t fstype,
     if (result == -ENOEXEC || result == -EINVAL)
         result = ext2_vfs_mount(dev, dst);
     return result;
+#endif
 }
 
 static long sys_umount(uint64_t target, uint64_t u2, uint64_t u3, uint64_t u4,
@@ -761,7 +773,9 @@ static long sys_umount(uint64_t target, uint64_t u2, uint64_t u3, uint64_t u4,
     if (!proc) return -ESRCH;
     if (proc->uid != 0) return -EPERM;
     int result = (int)path_op(target, vfs_umount);
+#if TACH_FEATURE_BLOCK
     if (result == 0) (void)blk_sync_all();
+#endif
     return result;
 }
 

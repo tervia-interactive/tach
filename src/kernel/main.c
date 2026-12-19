@@ -182,6 +182,7 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
     procfs_init();
     klog_info("procfs", "registered, /proc mounted");
 
+#if TACH_FEATURE_BLOCK
     klog_info("blk", "block layer: initializing sector cache");
     blk_init();
     /* Segundo modulo multiboot (se houver) vira o disco em memoria "ram0":
@@ -216,6 +217,9 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
         }
         if (!mounted) klog_info("fs", "no FAT32 volume found, /mnt not mounted");
     }
+#else
+    klog_info("blk", "core profile: block devices and on-disk filesystems disabled");
+#endif
 
     klog_info("input", "ps2: initializing 8042 keyboard controller");
     if (keyboard_ps2_init() == 0) {

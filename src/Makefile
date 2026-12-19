@@ -55,11 +55,18 @@ endif
 
 INCLUDE_DIR := $(ROOTDIR)/include
 SRC_DIRS := kernel sync ipc hal boot hw mm proc fs term lib userland
-SRC_DIRS += drivers/char drivers/video drivers/input drivers/block
+SRC_DIRS += drivers/char drivers/video drivers/input
+ifeq ($(TACH_BLOCK_LAYER),1)
+SRC_DIRS += drivers/block
+endif
 SRC_DIRS += arch/$(ARCH)
 
 C_SOURCES := $(foreach dir,$(SRC_DIRS),$(wildcard $(dir)/*.c))
 ASM_SOURCES := $(foreach dir,$(SRC_DIRS),$(wildcard $(dir)/*.S))
+ifeq ($(TACH_BLOCK_LAYER),0)
+# The core profile has no disks, so the on-disk filesystems are not linked.
+C_SOURCES := $(filter-out fs/fat32.c fs/ext2.c,$(C_SOURCES))
+endif
 
 # Object files live under build/$(ARCH)/obj, mirroring the source tree,
 # rather than next to the .c/.S sources. Building a different ARCH without

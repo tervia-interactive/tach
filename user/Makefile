@@ -24,10 +24,17 @@ CRT := crt/$(ARCH).S
 # Utilitarios externos (user/bin/<nome>.c -> /bin/<nome>). Para nomes que o
 # shell tambem tem como builtin (cat, echo), o builtin vence na linha de
 # comando; a versao externa serve para pipelines, xargs e execucao direta.
-BINS := head tail wc cp mv grep hexdump tee seq basename dirname stat nl rev \
+FULL_USERLAND ?= 1
+FULL_BINS := head tail wc cp mv grep hexdump tee seq basename dirname stat nl rev \
         sort uniq cut tr tac find du free xargs cat echo \
         mkdir rmdir sync mount umount rm touch cmp ls comm paste ps forktest \
         bootstrapd tachd svc
+ifeq ($(FULL_USERLAND),1)
+BINS := $(FULL_BINS)
+else
+# core: the shell and its builtins are enough; no disk utilities.
+BINS :=
+endif
 
 LIBOBJS := $(BUILD)/crt.o $(BUILD)/libc.o $(BUILD)/ext.o $(BUILD)/tachcore.o
 HDRS := include/tach.h include/tachc.h include/tachservice.h

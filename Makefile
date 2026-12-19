@@ -39,7 +39,8 @@ iso:
 
 userland:
 	$(MAKE) -C user ARCH=$(ARCH) BUILD=$(CURDIR)/src/build/$(ARCH)/user \
-		ROOTFS=$(CURDIR)/src/build/$(ARCH)/rootfs
+		ROOTFS=$(CURDIR)/src/build/$(ARCH)/rootfs \
+		FULL_USERLAND=$(TACH_FULL_USERLAND)
 
 test: test-host
 
