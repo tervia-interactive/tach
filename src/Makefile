@@ -56,6 +56,7 @@ endif
 INCLUDE_DIR := $(ROOTDIR)/include
 SRC_DIRS := kernel sync ipc hal boot hw mm proc fs term lib userland net
 SRC_DIRS += drivers/char drivers/video drivers/input drivers/net
+SRC_DIRS += drivers/usb drivers/audio
 ifeq ($(TACH_BLOCK_LAYER),1)
 SRC_DIRS += drivers/block
 endif
