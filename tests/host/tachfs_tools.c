@@ -7,8 +7,21 @@
  */
 #include <fs/tachfs.h>
 #include <kernel/string.h>
-#include <stdio.h>
-#include <stdlib.h>
+#include <kernel/types.h>
+#include <stdarg.h>
+
+/* Host libc types conflict with kernel/types.h (uid_t, time_t, ...), so
+ * the C library declarations used here are written by hand. */
+typedef struct _IO_FILE FILE;
+extern FILE* fopen(const char*, const char*);
+extern int fclose(FILE*);
+extern int fseek(FILE*, long, int);
+extern size_t fread(void*, size_t, size_t, FILE*);
+extern size_t fwrite(const void*, size_t, size_t, FILE*);
+extern int printf(const char*, ...);
+extern int atoi(const char*);
+
+#define SEEK_SET 0
 
 struct file_io {
     FILE* file;
