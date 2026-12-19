@@ -3,6 +3,7 @@
 #include <kernel/string.h>
 #include <proc/syscall.h>
 #include <proc/process.h>
+#include <proc/loader_dyn.h>
 #include <proc/scheduler.h>
 #include <proc/fd.h>
 #include <proc/pipe.h>
@@ -338,6 +339,43 @@ static long sys_execve(uint64_t path, uint64_t argv, uint64_t envp,
         log_elf_image(image, size);
     }
     return exec_result;
+}
+
+/* dlopen/dlsym/dlclose: the user ABI talks in handles as pointers. */
+static long sys_dlopen(uint64_t path, uint64_t flags, uint64_t unused3,
+                       uint64_t unused4, uint64_t unused5, uint64_t unused6) {
+    (void)unused3; (void)unused4; (void)unused5; (void)unused6;
+    struct process* process = process_get_current();
+    if (!process || !path) return -EFAULT;
+    if (process->user_mode && !is_valid_user_range((const void*)(uintptr_t)path, 1))
+        return -EFAULT;
+    char local[128];
+    int copied = copy_path_from_caller(process, local, sizeof(local),
+                                       (const char*)(uintptr_t)path);
+    if (copied < 0) return copied;
+    void* handle = dlopen(local, (int)flags);
+    return handle ? (long)(uintptr_t)handle : -ENOENT;
+}
+
+static long sys_dlsym(uint64_t handle, uint64_t symbol, uint64_t unused3,
+                      uint64_t unused4, uint64_t unused5, uint64_t unused6) {
+    (void)unused3; (void)unused4; (void)unused5; (void)unused6;
+    struct process* process = process_get_current();
+    if (!process || !symbol) return -EFAULT;
+    if (process->user_mode && !is_valid_user_range((const void*)(uintptr_t)symbol, 1))
+        return -EFAULT;
+    char local[128];
+    int copied = copy_path_from_caller(process, local, sizeof(local),
+                                       (const char*)(uintptr_t)symbol);
+    if (copied < 0) return copied;
+    void* addr = dlsym((void*)(uintptr_t)handle, local);
+    return addr ? (long)(uintptr_t)addr : -ENOENT;
+}
+
+static long sys_dlclose(uint64_t handle, uint64_t unused2, uint64_t unused3,
+                        uint64_t unused4, uint64_t unused5, uint64_t unused6) {
+    (void)unused2; (void)unused3; (void)unused4; (void)unused5; (void)unused6;
+    return dlclose((void*)(uintptr_t)handle);
 }
 
 static long sys_waitpid(uint64_t pid, uint64_t status, uint64_t options,
@@ -1017,6 +1055,9 @@ static long sys_getpriority(uint64_t pid, uint64_t u2, uint64_t u3,
 
 void syscall_init(void) {
     memset(g_syscalls, 0, sizeof(g_syscalls));
+    syscall_register(SYS_DLOPEN, sys_dlopen);
+    syscall_register(SYS_DLSYM, sys_dlsym);
+    syscall_register(SYS_DLCLOSE, sys_dlclose);
     syscall_register(SYS_EXIT, sys_exit);
     syscall_register(SYS_READ, sys_read);
     syscall_register(SYS_WRITE, sys_write);

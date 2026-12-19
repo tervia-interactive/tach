@@ -72,6 +72,7 @@ struct process {
     bool destroy_pending;      /* reaped while still on a CPU; freed on switch */
     int nice;                  /* -20 (highest) .. 19 (lowest) */
     uint64_t last_run_tick;    /* scheduler aging */
+    void* dyn_libs;            /* struct dyn_lib table (loader_dyn.c) */
 };
 
 void process_init(void);
