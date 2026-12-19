@@ -54,19 +54,33 @@ jobs:
         else
           qemu=qemu-system-x86_64
         fi
-        timeout 12s "$qemu" \
+        # TCG on shared CI runners is slow; the guest is expected to keep
+        # running until QEMU is killed, so 124 is the success status.
+        timeout 45s "$qemu" \
           -cdrom src/build/${{ matrix.arch }}/tach.iso \
           -display none -serial stdio -no-reboot -smp 2 -m 256M \
           > boot.log 2>&1
         status=$?
         set -e
         cat boot.log
-        test "$status" -eq 124
-        grep -F "scheduler: 2 CPU(s)" boot.log
-        grep -F "PID 1 executing /sbin/init in userspace" boot.log
-        grep -F "tach init: PID 1 online" boot.log
-        grep -F "tach userspace shell" boot.log
-        ! grep -F "userspace exited" boot.log
+        if [ "$status" -ne 124 ]; then
+          echo "::error::QEMU exited with status $status (expected timeout 124)"
+          exit 1
+        fi
+        for marker in \
+          "scheduler: 2 CPU(s)" \
+          "PID 1 executing /sbin/init in userspace" \
+          "tach init: PID 1 online" \
+          "tach userspace shell"; do
+          if ! grep -F "$marker" boot.log; then
+            echo "::error::boot marker missing: $marker"
+            exit 1
+          fi
+        done
+        if grep -F "userspace exited" boot.log; then
+          echo "::error::userspace exited unexpectedly"
+          exit 1
+        fi
 
     - name: Boot matrix (CPU count x RAM size)
       shell: bash
@@ -80,12 +94,18 @@ jobs:
           set -- $cfg
           # i686 cannot address more than ~3 GiB; x86_64 covers the high-RAM case
           if [ "${{ matrix.arch }}" = i686 ] && [ "$2" = 3G ]; then continue; fi
-          timeout 12s "$qemu" -cdrom src/build/${{ matrix.arch }}/tach.iso \
+          timeout 45s "$qemu" -cdrom src/build/${{ matrix.arch }}/tach.iso \
             -display none -serial stdio -no-reboot -smp "$1" -m "$2" \
             > boot-$1-$2.log 2>&1 || true
           cat boot-$1-$2.log
-          grep -F "tach userspace shell" boot-$1-$2.log
-          ! grep -E "kernel exception|panic" boot-$1-$2.log
+          if ! grep -F "tach userspace shell" boot-$1-$2.log; then
+            echo "::error::boot matrix ($1 CPU, $2) never reached the shell"
+            exit 1
+          fi
+          if grep -E "kernel exception|panic" boot-$1-$2.log; then
+            echo "::error::boot matrix ($1 CPU, $2) hit a kernel exception"
+            exit 1
+          fi
         done
 
     - name: Shell, fork/exec and pipe smoke test
@@ -96,16 +116,29 @@ jobs:
         else
           qemu=qemu-system-x86_64
         fi
-        printf 'forktest\ncat /proc/ps\necho ci-ok > /tmp/ci.txt\ncat /tmp/ci.txt\n' | \
-          timeout 15s "$qemu" \
+        # The serial backend has a small FIFO, so feed one command at a time
+        # after the shell has booted; a single burst loses input.
+        (
+          sleep 10
+          printf 'forktest\n'; sleep 3
+          printf 'cat /proc/ps\n'; sleep 3
+          printf 'echo ci-ok > /tmp/ci.txt\n'; sleep 3
+          printf 'cat /tmp/ci.txt\n'; sleep 3
+        ) | timeout 60s "$qemu" \
             -cdrom src/build/${{ matrix.arch }}/tach.iso \
             -display none -serial stdio -no-reboot -smp 2 -m 256M \
             > shell.log 2>&1 || true
         cat shell.log
-        grep -F "tach userspace shell" shell.log
-        grep -F "fork-exec-ok" shell.log
-        grep -F "forktest: ok" shell.log
-        grep -F "ci-ok" shell.log
+        for marker in \
+          "tach userspace shell" \
+          "fork-exec-ok" \
+          "forktest: ok" \
+          "ci-ok"; do
+          if ! grep -F "$marker" shell.log; then
+            echo "::error::shell smoke marker missing: $marker"
+            exit 1
+          fi
+        done
 
     - name: Upload binary
       uses: actions/upload-artifact@v6

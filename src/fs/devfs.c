@@ -24,8 +24,13 @@ struct devfs_entry {
 static struct devfs_entry g_devices[DEVFS_MAX_DEVICES];
 static size_t g_device_count;
 static spinlock_t g_devfs_lock;
+static bool g_devfs_initialized;
 
 void devfs_init(void) {
+    /* Idempotent: a second call must not wipe the device nodes registered by
+     * the VFS (that removed /dev/console and left userspace without stdio). */
+    if (g_devfs_initialized) return;
+    g_devfs_initialized = true;
     spinlock_init(&g_devfs_lock);
     memset(g_devices, 0, sizeof(g_devices));
     g_device_count = 0;

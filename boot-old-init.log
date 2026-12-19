@@ -1,0 +1,41 @@
+[    0.000030] kernel: idt: 32 exception handlers installed
+[    0.000060] tach: version 0.0.12 starting (arch=i686, build=freestanding)
+[    0.000090] tach: command line: (none)
+[    0.000120] hal: console: VGA text 80x25 + 16550 UART (COM1) online
+[    0.000150] cpu: boot CPU online; firmware topology discovery complete
+[    0.000180] mm: pmm: initializing physical frame allocator
+[    0.000210] mm: pmm: 64453 free 4 KiB frames ready
+[    0.000240] mm: vmm: initializing kernel address space
+[    0.000270] mm: vmm: kernel page tables ready
+[    0.000300] mm: kheap: kmalloc/kfree interface online
+[    0.000330] sync: initializing spinlock/mutex/rwlock primitives
+[    0.000360] sync: primitives ready
+[    0.000390] ipc: creating kernel control port
+[    0.000420] ipc: control port ready (handle=0, depth=64)
+[    0.000450] proc: scheduler: initializing run queues
+[    0.000480] smp: starting CPU 1 of 2
+[    0.010000] proc: scheduler: 2 CPU(s), per-CPU queues and preemption online
+[    0.010000] proc: syscall: installing dispatch table
+[    0.010000] proc: syscall: dispatch table ready
+[    0.010000] pci: probing bus 0 for devices
+[    0.010000] pci: bus scan complete, 0 device(s) found
+[    0.010000] dma: isa-dma: initializing legacy DMA controller
+[    0.010000] dma: isa-dma: ready (channels 0-7)
+[    0.010000] vfs: registering virtual filesystem switch
+[    0.020000] initrd: mounted USTAR module (43 files, 1863680 bytes)
+[    0.020000] tmpfs: registered
+[    0.020000] devfs: registered, /dev mounted
+[    0.020000] procfs: registered, /proc mounted
+[    0.030000] blk: block layer: initializing sector cache
+[    0.030000] ata: no ATA disks found on the legacy IDE channels
+[    0.030000] ahci: AHCI/SATA driver is not implemented yet; SATA disks are not visible (use an IDE controller)
+[    0.040000] fs: no FAT32 volume found, /mnt not mounted
+[    0.040000] input: ps2: initializing 8042 keyboard controller
+[    0.040000] input: ps2: keyboard ready on IRQ1
+[    0.050000] rtc: cmos: registering real-time clock
+[    0.050000] term: tty0: allocating line discipline buffer
+[    0.050000] term: vterm0: virtual terminal ready (80x25)
+[    0.050000] kernel: watchdog: arming supervisor timer
+[    0.060000] tach: system initialized successfully
+
+[    0.070000] init: PID 1 executing /sbin/init in userspace

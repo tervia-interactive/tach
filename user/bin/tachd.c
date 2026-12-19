@@ -17,7 +17,8 @@ static const struct service g_services[] = {
 #define SERVICE_COUNT (sizeof(g_services) / sizeof(g_services[0]))
 
 static int send_reply(int reply_port, int result, int value) {
-    ipc_msg_t reply;
+    /* Static, not on the stack: an ipc_msg_t is a full user stack page. */
+    static ipc_msg_t reply;
     memset(&reply, 0, sizeof(reply));
     reply.header.msg_type = TACH_MSG_ACTIVATE_REPLY;
     reply.header.data_size = sizeof(struct tach_service_reply);
@@ -54,8 +55,8 @@ int main(void) {
         (void)port_register(g_services[i].name, port);
     puts_fd(1, "tachd: ready\n");
 
+    static ipc_msg_t message;
     for (;;) {
-        ipc_msg_t message;
         if (port_recv(port, &message, PORT_TIMEOUT_INFINITE) < 0) continue;
         if (message.header.msg_type != TACH_MSG_ACTIVATE) continue;
         struct tach_service_activation request;

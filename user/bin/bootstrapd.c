@@ -8,7 +8,9 @@
 #define BOOTSTRAP_PORT "com.tach.bootstrap"
 
 static int send_reply(int reply_port, int type, int result, int value) {
-    ipc_msg_t reply;
+    /* Static, not on the stack: the user stack grows one page at a time and
+     * an ipc_msg_t alone is a full 4 KiB page. */
+    static ipc_msg_t reply;
     memset(&reply, 0, sizeof(reply));
     reply.header.msg_type = (unsigned int)type;
     reply.header.data_size = sizeof(struct tach_service_reply);
@@ -30,8 +32,8 @@ int main(void) {
         return 1;
     }
     puts_fd(1, "bootstrapd: ready\n");
+    static ipc_msg_t message;
     for (;;) {
-        ipc_msg_t message;
         if (port_recv(port, &message, PORT_TIMEOUT_INFINITE) < 0) continue;
         if (message.header.msg_type == TACH_MSG_REGISTER) {
             struct tach_service_register request;

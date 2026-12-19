@@ -18,7 +18,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    ipc_msg_t request;
+    /* Static, not on the stack: an ipc_msg_t is a full user stack page. */
+    static ipc_msg_t request;
+    static ipc_msg_t answer;
     memset(&request, 0, sizeof(request));
     request.header.msg_type = TACH_MSG_LOOKUP;
     request.header.data_size = sizeof(struct tach_service_lookup);
@@ -32,7 +34,6 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    ipc_msg_t answer;
     if (port_recv(reply, &answer, PORT_TIMEOUT_INFINITE) < 0 ||
         answer.header.msg_type != TACH_MSG_LOOKUP_REPLY) {
         puts_fd(2, "svc: no lookup reply\n");

@@ -177,7 +177,8 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
     }
     tmpfs_init();
     klog_info("tmpfs", "registered");
-    devfs_init();
+    /* devfs is initialized and populated by vfs_init(); calling devfs_init()
+     * again here would wipe /dev/console, /dev/tty, /dev/null and /dev/zero. */
     klog_info("devfs", "registered, /dev mounted");
     procfs_init();
     klog_info("procfs", "registered, /proc mounted");
