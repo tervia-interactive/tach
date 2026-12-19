@@ -54,14 +54,17 @@ int initrd_parse(void* address, size_t archive_size) {
         size_t name = bounded_length(header->name, sizeof(header->name));
         if (position + name >= sizeof(path)) return -ENAMETOOLONG;
         memcpy(path + position, header->name, name);
+        /* Validate the whole member (header + padded data) before importing:
+         * a truncated archive must not register a memfile that points past
+         * the end of the module. */
+        size_t advance = 512 + ((size + 511) & ~(size_t)511);
+        if (advance < size || advance > archive_size - scanned) {
+            return -ENOEXEC;
+        }
         if ((header->type == '0' || header->type == '\0') && size) {
             int result = vfs_register_memfile(path, cursor + 512, size);
             if (result < 0) return result;
             imported++;
-        }
-        size_t advance = 512 + ((size + 511) & ~(size_t)511);
-        if (advance < size || advance > archive_size - scanned) {
-            return -ENOEXEC;
         }
         cursor += advance;
         scanned += advance;
