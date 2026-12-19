@@ -26,6 +26,7 @@
 
 #define AHCI_CMD_ST   0x0001u
 #define AHCI_CMD_FRE  0x0010u
+#define AHCI_CMD_FR   0x4000u
 #define AHCI_CMD_CR   0x8000u
 #define AHCI_GHC_AE   0x80000000u
 
@@ -34,6 +35,7 @@
 #define ATA_CMD_IDENTIFY 0xEC
 #define ATA_CMD_READ_DMA_EXT 0x25
 #define ATA_CMD_WRITE_DMA_EXT 0x35
+#define ATA_CMD_FLUSH_CACHE_EXT 0xEA
 
 #define ATA_STATUS_ERR 0x01u
 #define ATA_STATUS_BSY 0x80u
@@ -174,6 +176,22 @@ static int ahci_port_start(struct ahci_device* device) {
     return 0;
 }
 
+/* Best-effort port recovery after an error/timeout: stop both engines,
+ * acknowledge pending status, then restart. Bounded waits, never a panic. */
+static void ahci_port_recover(struct ahci_device* device) {
+    volatile struct ahci_port_regs* port = device->regs;
+    port->cmd &= ~AHCI_CMD_ST;
+    (void)wait_clear(&port->cmd, AHCI_CMD_CR);
+    port->cmd &= ~AHCI_CMD_FRE;
+    (void)wait_clear(&port->cmd, AHCI_CMD_FR);
+    uint32_t pending = port->is;
+    port->is = pending;
+    pending = port->serr;
+    port->serr = pending;
+    port->cmd |= AHCI_CMD_FRE;
+    port->cmd |= AHCI_CMD_ST;
+}
+
 static int ahci_exec(struct ahci_device* device, uint8_t command,
                      uint64_t lba, uint32_t count, void* buffer,
                      bool write) {
@@ -188,7 +206,7 @@ static int ahci_exec(struct ahci_device* device, uint8_t command,
 
     memset(header, 0, sizeof(*header));
     header->flags = (uint8_t)((5u << 0) | (write ? (1u << 6) : 0u));
-    header->prdtl = 1;
+    header->prdtl = count ? 1 : 0; /* FLUSH has no data payload */
     header->ctba = (uint32_t)(uintptr_t)table;
     header->ctbau = 0;
 
@@ -197,7 +215,7 @@ static int ahci_exec(struct ahci_device* device, uint8_t command,
     fis->fis_type = 0x27;
     fis->pmport = 0x80; /* c = 1 */
     fis->command = command;
-    if (command != ATA_CMD_IDENTIFY) {
+    if (command == ATA_CMD_READ_DMA_EXT || command == ATA_CMD_WRITE_DMA_EXT) {
         fis->device = 1u << 6; /* LBA mode */
         fis->lba0 = (uint8_t)lba;
         fis->lba1 = (uint8_t)(lba >> 8);
@@ -207,12 +225,16 @@ static int ahci_exec(struct ahci_device* device, uint8_t command,
         fis->lba5 = (uint8_t)(lba >> 40);
         fis->countl = (uint8_t)count;
         fis->counth = (uint8_t)(count >> 8);
+    } else if (command == ATA_CMD_FLUSH_CACHE_EXT) {
+        fis->device = 1u << 6;
     }
 
-    uintptr_t buffer_address = (uintptr_t)buffer;
-    table->prdt[0].dba = (uint32_t)buffer_address;
-    table->prdt[0].dbau = (uint32_t)(buffer_address >> 32);
-    table->prdt[0].dbc = (count * BLK_SECTOR_SIZE) - 1u;
+    if (count) {
+        uintptr_t buffer_address = (uintptr_t)buffer;
+        table->prdt[0].dba = (uint32_t)buffer_address;
+        table->prdt[0].dbau = (uint32_t)((uint64_t)buffer_address >> 32);
+        table->prdt[0].dbc = (count * BLK_SECTOR_SIZE) - 1u;
+    }
 
     /* The device reads the command list/table via DMA; make sure every
      * field is in memory before setting PxCI. */
@@ -232,6 +254,7 @@ static int ahci_exec(struct ahci_device* device, uint8_t command,
                           device->port_number, (unsigned)command,
                           (unsigned)status, (unsigned)port->is,
                           (unsigned)port->serr);
+                ahci_port_recover(device);
                 return -EIO;
             }
             __sync_synchronize(); /* DMA buffer is complete */
@@ -242,6 +265,7 @@ static int ahci_exec(struct ahci_device* device, uint8_t command,
               device->port_number, (unsigned)command, (unsigned)port->ci,
               (unsigned)port->is, (unsigned)port->cmd, (unsigned)port->tfd,
               (unsigned)port->ssts);
+    ahci_port_recover(device);
     return -ETIMEOUT;
 }
 
@@ -283,12 +307,27 @@ static int ahci_blk_read(struct blkdev* blk, uint64_t lba, uint32_t count,
 
 static int ahci_blk_write(struct blkdev* blk, uint64_t lba, uint32_t count,
                           const void* buffer) {
-    (void)blk; (void)lba; (void)count; (void)buffer;
-    return -EROFS; /* read-only for now: WRITE DMA EXT is not enabled */
+    struct ahci_device* device = (struct ahci_device*)blk->priv;
+    const uint8_t* input = (const uint8_t*)buffer;
+    while (count) {
+        uint32_t chunk = count > 128 ? 128 : count;
+        int result = ahci_exec(device, ATA_CMD_WRITE_DMA_EXT, lba, chunk,
+                               (void*)input, true);
+        if (result < 0) return result;
+        lba += chunk;
+        count -= chunk;
+        input += chunk * BLK_SECTOR_SIZE;
+    }
+    return 0;
+}
+
+static int ahci_blk_flush(struct blkdev* blk) {
+    struct ahci_device* device = (struct ahci_device*)blk->priv;
+    return ahci_exec(device, ATA_CMD_FLUSH_CACHE_EXT, 0, 0, NULL, false);
 }
 
 static const struct blkdev_ops g_ahci_ops = {
-    ahci_blk_read, ahci_blk_write, NULL
+    ahci_blk_read, ahci_blk_write, ahci_blk_flush
 };
 
 int ahci_init(void) {
@@ -353,11 +392,11 @@ int ahci_init(void) {
         device->blk.name[2] = (char)('a' + g_device_count);
         device->blk.name[3] = '\0';
         device->blk.sectors = device->sectors;
-        device->blk.readonly = true;
+        device->blk.readonly = false;
         device->blk.ops = &g_ahci_ops;
         device->blk.priv = device;
         if (blk_register(&device->blk) < 0) continue;
-        klog_info("ahci", "%s: %u MiB SATA (port %d, read-only)",
+        klog_info("ahci", "%s: %u MiB SATA (port %d)",
                   device->blk.name,
                   (unsigned)(device->sectors / 2048), port_number);
         int parts = blk_scan_partitions(&device->blk);
