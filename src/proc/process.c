@@ -262,6 +262,15 @@ void process_destroy(struct process* proc) {
     }
     process_list_remove(proc);
     scheduler_remove(proc);
+    if (proc->on_cpu) {
+        /* The exiting process may still be running on its kernel stack on
+         * another CPU. Freeing it here would pull the stack from under it.
+         * Unlink it now (so no one finds it again) and let the incoming
+         * context finish the cleanup in scheduler_finish_switch(). */
+        proc->destroy_pending = true;
+        spinlock_unlock(&g_process_lock);
+        return;
+    }
     fd_table_destroy(proc->fds);
 #ifndef TACH_HOST_TEST
     if (proc->stack && proc->stack_pages) {

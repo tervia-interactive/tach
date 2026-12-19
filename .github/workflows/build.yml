@@ -140,6 +140,18 @@ jobs:
           fi
         done
 
+    - name: Upload QEMU logs on failure
+      if: failure()
+      uses: actions/upload-artifact@v6
+      with:
+        name: tach-${{ matrix.arch }}-qemu-logs
+        path: |
+          boot.log
+          boot-*.log
+          shell.log
+        retention-days: 7
+        if-no-files-found: ignore
+
     - name: Upload binary
       uses: actions/upload-artifact@v6
       with:

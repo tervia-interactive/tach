@@ -71,6 +71,10 @@ void isr_handler(struct exception_frame* frame) {
     if (from_user) {
         struct process* process = process_get_current();
         if (process) {
+            klog_warn("cpu", "user fault %u pid %u rip=%p addr=%p error=0x%x",
+                      (unsigned)frame->vector, (unsigned)process->pid,
+                      (void*)frame->rip, (void*)fault_address,
+                      (unsigned)frame->error);
             process->signal_fault_address = fault_address;
             frame_to_context(frame, &process->user_context);
             (void)signal_send(process->pid, exception_signal(frame->vector));

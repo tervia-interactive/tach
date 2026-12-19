@@ -40,6 +40,8 @@ void scheduler_finish_switch(void) {
     g_switched_from[cpu] = NULL;
     __sync_synchronize();
     prev->on_cpu = false;
+    /* A reaped process is freed only after it actually left the CPU. */
+    if (prev->destroy_pending) process_destroy(prev);
 }
 
 void scheduler_init(void) {

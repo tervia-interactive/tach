@@ -41,6 +41,10 @@ void isr_handler(struct exception_frame32* frame) {
     if ((frame->cs & 3u) == 3u) {
         struct process* process = process_get_current();
         if (process) {
+            klog_warn("cpu", "user fault %u pid %u eip=%p addr=%p error=0x%x",
+                      (unsigned)frame->vector, (unsigned)process->pid,
+                      (void*)(uintptr_t)frame->eip, (void*)address,
+                      (unsigned)frame->error);
             process->signal_fault_address = address;
             to_context(frame, &process->user_context);
             int signal = frame->vector == 0 ? SIGFPE :

@@ -1,4 +1,5 @@
 #include <tach.h>
+#include <tachc.h>
 
 /* Start a long-lived service in the background (never waited for here). */
 static void start_service(const char* path, const char* name) {
@@ -30,7 +31,12 @@ int main(void) {
             _exit(127);
         }
         int status = 0;
-        (void)waitpid(child, &status, 0);
-        puts_fd(1, "init: shell exited; restarting\n");
+        pid_t waited = waitpid(child, &status, 0);
+        if (waited < 0) {
+            printf("init: waitpid failed (%d); restarting\n", (int)waited);
+        } else {
+            /* 139 = SIGSEGV, 127 = exec failed. Worth seeing in the log. */
+            printf("init: shell exited (status %d); restarting\n", status);
+        }
     }
 }

@@ -69,6 +69,7 @@ struct process {
     struct process* next;      /* next live process in the process table */
     struct process* wait_next; /* next waiter in a semaphore queue */
     bool wait_granted;         /* a semaphore permit was handed to us */
+    bool destroy_pending;      /* reaped while still on a CPU; freed on switch */
 };
 
 void process_init(void);

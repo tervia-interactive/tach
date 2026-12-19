@@ -60,8 +60,8 @@ $(BUILD)/bin_%.o: bin/%.c $(HDRS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/init: $(BUILD)/crt.o $(BUILD)/libc.o $(BUILD)/init.o user.ld
-	$(LD) -m $(LD_EMULATION) -T user.ld -o $@ $(BUILD)/crt.o $(BUILD)/libc.o $(BUILD)/init.o
+$(BUILD)/init: $(BUILD)/crt.o $(BUILD)/libc.o $(BUILD)/ext.o $(BUILD)/init.o user.ld
+	$(LD) -m $(LD_EMULATION) -T user.ld -o $@ $(BUILD)/crt.o $(BUILD)/libc.o $(BUILD)/ext.o $(BUILD)/init.o
 
 $(BUILD)/sh: $(BUILD)/crt.o $(BUILD)/libc.o $(BUILD)/sh.o user.ld
 	$(LD) -m $(LD_EMULATION) -T user.ld -o $@ $(BUILD)/crt.o $(BUILD)/libc.o $(BUILD)/sh.o
