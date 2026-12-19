@@ -3,12 +3,13 @@
  * Copyright 2026 Tervia Interactive™
  * Licensed under Apache License 2.0
  *
- * Leitura: como antes (validacao agressiva de blocos/inodes contra o
- * tamanho do FS). Escrita: bitmaps de blocos e inodes com round-robin entre
- * grupos (preferindo o grupo do inode), contadores do superbloco e dos
- * descritores de grupo, i_blocks em setores de 512 bytes, dtime na liberacao
- * de inodes, entradas de diretorio com split/coalesce de rec_len e
- * FILETYPE quando o FS tem o recurso.
+ * Leitura: validacao agressiva de blocos/inodes contra o tamanho do FS.
+ * Escrita: bitmaps de blocos e inodes (round-robin entre grupos, com
+ * preferencia pelo grupo do inode), contadores do superbloco e dos
+ * descritores de grupo, i_blocks em setores de 512 bytes, dtime,
+ * entradas de diretorio com split/coalesce de rec_len, FILETYPE quando
+ * disponivel, symlinks rapidos (inline) e lentos, truncate com poda
+ * recursiva dos blocos indiretos e permissoes dono/grupo/outros.
  */
 #include <kernel/types.h>
 #include <kernel/errno.h>
@@ -40,7 +41,7 @@
 #define EXT2_FEATURE_RO_COMPAT_LARGE_FILE 0x0002u
 #define EXT2_FEATURE_RO_COMPAT_BIGALLOC   0x0200u
 
-#define EXT2_DIRENT_MIN     8u
+#define EXT2_SYMLINK_INLINE_MAX 60u     /* bytes de i_block */
 
 struct ext2_vnode {
     struct vnode vn;
@@ -70,6 +71,25 @@ struct ext2_vol {
     struct ext2_vnode* open_list;
     spinlock_t lock;
 };
+
+/* Identidade do chamador para checagens de permissao: o kernel registra um
+ * provider que devolve uid/gid do processo corrente. NULL (padrao, usado
+ * pelos testes de host e pela montagem no boot) = bypass (root). */
+static void (*g_ext2_identity)(uid_t* uid, gid_t* gid);
+
+void ext2_set_identity_provider(void (*fn)(uid_t* uid, gid_t* gid)) {
+    g_ext2_identity = fn;
+}
+
+int ext2_permitted(const struct ext2_inode* inode, int want) {
+    if (!inode) return 0;
+    uid_t uid = 0;
+    gid_t gid = 0;
+    if (g_ext2_identity) g_ext2_identity(&uid, &gid);
+    if (uid == 0) return 1;
+    int shift = uid == inode->uid ? 6 : (gid == inode->gid ? 3 : 0);
+    return ((inode->mode >> shift) & want) == want;
+}
 
 /* --------------------------------------------------------------- helpers */
 
@@ -233,7 +253,8 @@ int ext2_sync(struct ext2_vol* vol) {
 
 /* ------------------------------------------------------ superbloco/grupos */
 
-static int sb_update(const struct ext2_vol* vol, uint32_t offset,
+/* offset 12 = s_free_blocks_count, 16 = s_free_inodes_count. */
+static int sb_adjust(const struct ext2_vol* vol, uint32_t offset,
                      uint32_t delta, bool add) {
     uint8_t sb[1024];
     int result = blk_read_bytes(vol->dev, EXT2_SUPER_OFFSET, sb, sizeof(sb));
@@ -257,7 +278,6 @@ static int gd_write(const struct ext2_vol* vol, uint32_t group,
                            gd, EXT2_GD_SIZE);
 }
 
-/* group do bloco: em volumes de 1 KiB o grupo 0 comeca em first_data. */
 static uint32_t group_start_of(const struct ext2_vol* vol, uint32_t group) {
     return vol->first_data_block + group * vol->blocks_per_group;
 }
@@ -267,11 +287,10 @@ static int gd_adjust(const struct ext2_vol* vol, uint32_t group,
     uint8_t gd[EXT2_GD_SIZE];
     int result = gd_read(vol, group, gd);
     if (result < 0) return result;
-    uint16_t value = le16(gd + offset16);
-    if (delta < 0) value = (uint16_t)(value >= (uint16_t)(-delta)
-                                      ? value + delta : 0u);
-    else value = (uint16_t)(value + (uint32_t)delta);
-    put16(gd + offset16, value);
+    int value = (int)le16(gd + offset16) + delta;
+    if (value < 0) value = 0;
+    if (value > 0xFFFF) value = 0xFFFF;
+    put16(gd + offset16, (uint16_t)value);
     return gd_write(vol, group, gd);
 }
 
@@ -307,10 +326,10 @@ static int read_inode(const struct ext2_vol* vol, uint32_t ino,
     out->ino = ino;
     out->mode = le16(raw + 0);
     out->uid = le16(raw + 2);
-    out->links = le16(raw + 26);
-    out->gid = le16(raw + 24);
-    out->sectors512 = le32(raw + 28);
     out->size = le32(raw + 4);
+    out->gid = le16(raw + 24);
+    out->links = le16(raw + 26);
+    out->sectors512 = le32(raw + 28);
     if ((out->mode & EXT2_S_IFMT) == EXT2_S_IFREG &&
         vol->rev == EXT2_DYNAMIC_REV &&
         (vol->ro_compat & EXT2_FEATURE_RO_COMPAT_LARGE_FILE) &&
@@ -338,10 +357,10 @@ static int write_inode(const struct ext2_vol* vol,
 
     uint64_t offset = (uint64_t)table * vol->block_size +
                       (uint64_t)index * vol->inode_size;
-    uint8_t raw[EXT2_INODE_CORE];
-    memset(raw, 0, sizeof(raw));
     uint32_t want = vol->inode_size < EXT2_INODE_CORE ? vol->inode_size
                                                      : EXT2_INODE_CORE;
+    uint8_t raw[EXT2_INODE_CORE];
+    memset(raw, 0, sizeof(raw));
     /* Preserva bytes que nao gerenciamos (timestamps, flags, acl...). */
     result = blk_read_bytes(vol->dev, offset, raw, want);
     if (result < 0) return result;
@@ -382,8 +401,7 @@ static int bitmap_op(const struct ext2_vol* vol, uint32_t bitmap_block,
     return value;
 }
 
-/* Aloca um bloco, preferindo `prefer_group`. Atualiza bitmaps e contadores.
- * Chamar com vol->lock tomado (serializa o round-robin). */
+/* Aloca um bloco, preferindo `prefer_group`. Chamar com vol->lock tomado. */
 static int alloc_block(struct ext2_vol* vol, uint32_t prefer_group,
                        uint32_t* out) {
     for (uint32_t attempt = 0; attempt < vol->groups; attempt++) {
@@ -424,7 +442,7 @@ static int alloc_block(struct ext2_vol* vol, uint32_t prefer_group,
 
         result = gd_adjust(vol, group, 12, -1);
         if (result < 0) return result;
-        result = sb_update(vol, 12, 1, false);
+        result = sb_adjust(vol, 12, 1, false);
         if (result < 0) return result;
         vol->alloc_group = group;
         *out = start + found;
@@ -445,17 +463,17 @@ static int free_block(struct ext2_vol* vol, uint32_t block) {
     if (bitmap == 0u || bitmap >= vol->blocks_count) return -EIO;
     result = bitmap_op(vol, bitmap, bit, 2);
     if (result < 0) return result;
-    if (result == 0) {                    /* ja estava livre: FS corrompido */
-        klog_error("ext2", "bloco %u liberado duas vezes", block);
+    if (result == 0) {                    /* ja estava livre */
+        klog_err("ext2", "bloco %u liberado duas vezes", block);
         return -EIO;
     }
+
     result = gd_adjust(vol, group, 12, 1);
     if (result < 0) return result;
-    return sb_update(vol, 12, 1, true);
+    return sb_adjust(vol, 12, 1, true);
 }
 
-static int alloc_inode(struct ext2_vol* vol, uint32_t* out,
-                       uint16_t* out_group) {
+static int alloc_inode(struct ext2_vol* vol, uint32_t* out) {
     for (uint32_t group = 0; group < vol->groups; group++) {
         uint8_t gd[EXT2_GD_SIZE];
         int result = gd_read(vol, group, gd);
@@ -471,10 +489,9 @@ static int alloc_inode(struct ext2_vol* vol, uint32_t* out,
             if (result < 0) return result;
             result = gd_adjust(vol, group, 14, -1);
             if (result < 0) return result;
-            result = sb_update(vol, 16, 1, false);
+            result = sb_adjust(vol, 16, 1, false);
             if (result < 0) return result;
             *out = group * vol->inodes_per_group + bit + 1u;
-            *out_group = (uint16_t)group;
             return 0;
         }
     }
@@ -494,52 +511,98 @@ static int free_inode(struct ext2_vol* vol, uint32_t ino) {
     if (result < 0) return result;
     result = gd_adjust(vol, group, 14, 1);
     if (result < 0) return result;
-    return sb_update(vol, 16, 1, true);
+    return sb_adjust(vol, 16, 1, true);
+}
+
+/* Apaga um inode: zera o registro, grava dtime != 0 (e2fsck exige em inode
+ * deletado) e libera o bit do bitmap. */
+static int kill_inode(struct ext2_vol* vol, uint32_t ino) {
+    if (ino == 0u || ino > vol->inodes_count) return -EIO;
+    uint32_t group = (ino - 1u) / vol->inodes_per_group;
+    uint32_t index = (ino - 1u) % vol->inodes_per_group;
+    uint8_t gd[EXT2_GD_SIZE];
+    int result = gd_read(vol, group, gd);
+    if (result < 0) return result;
+    uint32_t table = le32(gd + 8);
+    if (table == 0u || table >= vol->blocks_count) return -EIO;
+    uint64_t offset = (uint64_t)table * vol->block_size +
+                      (uint64_t)index * vol->inode_size;
+    uint32_t want = vol->inode_size < EXT2_INODE_CORE ? vol->inode_size
+                                                     : EXT2_INODE_CORE;
+    uint8_t raw[EXT2_INODE_CORE];
+    memset(raw, 0, sizeof(raw));
+    put32(raw + 20, 1u);               /* i_dtime */
+    result = blk_write_bytes(vol->dev, offset, raw, want);
+    if (result < 0) return result;
+    return free_inode(vol, ino);
 }
 
 /* -------------------------------------------------- mapeamento de blocos */
 
-static int inode_pointer_read(const struct ext2_vol* vol, uint32_t block,
-                              uint32_t index, uint32_t* out) {
-    if (block == 0u) {
+/* Entrada `index` de um bloco de ponteiros. */
+static int tier_entry_read(struct ext2_vol* vol, uint32_t tier,
+                           uint32_t index, uint32_t* out) {
+    if (tier == 0u) {
         *out = 0;
         return 0;
     }
     uint8_t* data = kmalloc(vol->block_size);
     if (!data) return -ENOMEM;
-    int result = read_block(vol, block, data);
-    if (result == 0) *out = le32(data + index * 4u);
+    int result = read_block(vol, tier, data);
+    if (result < 0) {
+        kfree(data);
+        return result;
+    }
+    *out = le32(data + index * 4u);
+    kfree(data);
+    return 0;
+}
+
+static int tier_entry_write(struct ext2_vol* vol, uint32_t tier,
+                            uint32_t index, uint32_t value) {
+    if (tier == 0u) return -EIO;
+    uint8_t* data = kmalloc(vol->block_size);
+    if (!data) return -ENOMEM;
+    int result = read_block(vol, tier, data);
+    if (result < 0) {
+        kfree(data);
+        return result;
+    }
+    put32(data + index * 4u, value);
+    result = write_block(vol, tier, data);
     kfree(data);
     return result;
 }
 
-/* Grava `value` na entrada `index` de um bloco de ponteiros (alocado se
- * ainda nao existir, quando alloc != 0). */
-static int inode_pointer_write(struct ext2_vol* vol, uint32_t* block,
-                               uint32_t index, uint32_t value, int alloc) {
-    uint8_t* data = NULL;
-    int result = 0;
-    if (*block == 0u) {
-        if (!alloc) return -EIO;
-        spinlock_lock(&vol->lock);
-        result = alloc_block(vol, vol->alloc_group, block);
-        spinlock_unlock(&vol->lock);
-        if (result < 0) return result;
-        data = kmalloc(vol->block_size);
-        if (!data) return -ENOMEM;
-        memset(data, 0, vol->block_size);
-    } else {
-        data = kmalloc(vol->block_size);
-        if (!data) return -ENOMEM;
-        result = read_block(vol, *block, data);
-        if (result < 0) {
-            kfree(data);
-            return result;
+static int tier_all_zero(struct ext2_vol* vol, uint32_t tier, bool* out) {
+    uint8_t* data = kmalloc(vol->block_size);
+    if (!data) return -ENOMEM;
+    int result = read_block(vol, tier, data);
+    if (result < 0) {
+        kfree(data);
+        return result;
+    }
+    uint32_t per = vol->block_size / 4u;
+    *out = true;
+    for (uint32_t i = 0; i < per; i++) {
+        if (le32(data + i * 4u) != 0u) {
+            *out = false;
+            break;
         }
     }
-    put32(data + index * 4u, value);
-    result = write_block(vol, *block, data);
     kfree(data);
+    return 0;
+}
+
+/* Bloco de dados recem-alocado: zera o bloco inteiro. Garante que bytes
+ * alem do trecho escrito (buracos que viram bloco, caudas de setor) leem
+ * zero, como se fossem buraco (POSIX). */
+static int fresh_data_block(struct ext2_vol* vol, uint32_t block) {
+    uint8_t* zeros = kmalloc(vol->block_size);
+    if (!zeros) return -ENOMEM;
+    memset(zeros, 0, vol->block_size);
+    int result = write_block(vol, block, zeros);
+    kfree(zeros);
     return result;
 }
 
@@ -554,173 +617,199 @@ static void inode_add_sectors(struct ext2_inode* inode, uint32_t block_size,
     }
 }
 
-/* Bloco logico -> bloco fisico. Com alloc != 0, buracos e blocos indiretos
- * ausentes sao criados. Indirecao dupla e tripla inclusas. */
-static int ext2_bmap_alloc(struct ext2_vol* vol, struct ext2_inode* inode,
-                           uint64_t logical, int alloc, uint32_t* out) {
-    uint32_t per = vol->block_size / 4u;
-    int result;
-    uint32_t block = 0;
-
-    if (logical < 12u) {
-        if (inode->blocks[logical] == 0u && alloc) {
-            spinlock_lock(&vol->lock);
-            result = alloc_block(vol, vol->alloc_group, &block);
-            spinlock_unlock(&vol->lock);
-            if (result < 0) return result;
-            inode->blocks[logical] = block;
-            inode_add_sectors(inode, vol->block_size, 1);
-        } else {
-            block = inode->blocks[logical];
-        }
-    } else if (logical < 12u + per) {
-        result = inode_pointer_write(vol, &inode->blocks[12],
-                                     (uint32_t)(logical - 12u), 0, 0);
-        if (result < 0) return result;
-        /* recupera o valor atual p/ saber se ha que alocar o de dados */
-        uint32_t current = 0;
-        result = inode_pointer_read(vol, inode->blocks[12],
-                                    (uint32_t)(logical - 12u), &current);
-        if (result < 0) return result;
-        if (current == 0u && alloc) {
-            spinlock_lock(&vol->lock);
-            result = alloc_block(vol, vol->alloc_group, &block);
-            spinlock_unlock(&vol->lock);
-            if (result < 0) return result;
-            inode_add_sectors(inode, vol->block_size, 1);
-        } else {
-            block = current;
-        }
-        /* grava (alocando o bloco indireto se preciso) */
-        if (alloc) {
-            bool indirect_new = false;
-            if (inode->blocks[12] == 0u) {
-                indirect_new = true;
-                result = inode_pointer_write(vol, &inode->blocks[12],
-                                             (uint32_t)(logical - 12u), block,
-                                             1);
-                if (result == 0 && indirect_new)
-                    inode_add_sectors(inode, vol->block_size, 1);
-            } else {
-                result = inode_pointer_write(vol, &inode->blocks[12],
-                                             (uint32_t)(logical - 12u), block,
-                                             0);
-            }
-            if (result < 0) return result;
-        }
-    } else if (logical < 12u + per + (uint64_t)per * per) {
-        uint64_t index = logical - 12u - per;
-        uint32_t l1 = (uint32_t)(index / per);
-        uint32_t l2 = (uint32_t)(index % per);
-        uint32_t mid = inode->blocks[13];
-        uint32_t leaf = 0;
-        result = inode_pointer_read(vol, mid, l1, &leaf);
-        if (result < 0) return result;
-        if (leaf == 0u) {
-            if (!alloc) {
-                *out = 0;
-                return 0;
-            }
-            spinlock_lock(&vol->lock);
-            result = alloc_block(vol, vol->alloc_group, &leaf);
-            spinlock_unlock(&vol->lock);
-            if (result < 0) return result;
-            inode_add_sectors(inode, vol->block_size, 1);
-            uint32_t before = mid;
-            result = inode_pointer_write(vol, &inode->blocks[13], l1, leaf, 1);
-            if (result < 0) return result;
-            if (before == 0u) inode_add_sectors(inode, vol->block_size, 1);
-            mid = inode->blocks[13];
-        }
-        uint32_t current = 0;
-        result = inode_pointer_read(vol, leaf, l2, &current);
-        if (result < 0) return result;
-        if (current == 0u && alloc) {
-            spinlock_lock(&vol->lock);
-            result = alloc_block(vol, vol->alloc_group, &block);
-            spinlock_unlock(&vol->lock);
-            if (result < 0) return result;
-            inode_add_sectors(inode, vol->block_size, 1);
-            result = inode_pointer_write(vol, &leaf, l2, block, 0);
-            if (result < 0) return result;
-            /* regravar l1 caso o leaf tenha mudado acima */
-            result = inode_pointer_write(vol, &inode->blocks[13], l1, leaf, 0);
-            if (result < 0) return result;
-        } else {
-            block = current;
-        }
-    } else {
-        /* indirecao tripla */
-        uint64_t index = logical - 12u - per - (uint64_t)per * per;
-        if (index >= (uint64_t)per * per * per) return -EFBIG;
-        uint32_t l1 = (uint32_t)(index / ((uint64_t)per * per));
-        uint64_t rest = index % ((uint64_t)per * per);
-        uint32_t l2 = (uint32_t)(rest / per);
-        uint32_t l3 = (uint32_t)(rest % per);
-
-        uint32_t top = inode->blocks[14];
-        uint32_t mid = 0;
-        result = inode_pointer_read(vol, top, l1, &mid);
-        if (result < 0) return result;
-        if (mid == 0u) {
-            if (!alloc) {
-                *out = 0;
-                return 0;
-            }
-            spinlock_lock(&vol->lock);
-            result = alloc_block(vol, vol->alloc_group, &mid);
-            spinlock_unlock(&vol->lock);
-            if (result < 0) return result;
-            inode_add_sectors(inode, vol->block_size, 1);
-            uint32_t before = top;
-            result = inode_pointer_write(vol, &inode->blocks[14], l1, mid, 1);
-            if (result < 0) return result;
-            if (before == 0u) inode_add_sectors(inode, vol->block_size, 1);
-            top = inode->blocks[14];
-        }
-        uint32_t leaf = 0;
-        result = inode_pointer_read(vol, mid, l2, &leaf);
-        if (result < 0) return result;
-        if (leaf == 0u) {
-            if (!alloc) {
-                *out = 0;
-                return 0;
-            }
-            spinlock_lock(&vol->lock);
-            result = alloc_block(vol, vol->alloc_group, &leaf);
-            spinlock_unlock(&vol->lock);
-            if (result < 0) return result;
-            inode_add_sectors(inode, vol->block_size, 1);
-            result = inode_pointer_write(vol, &mid, l2, leaf, 0);
-            if (result < 0) return result;
-            result = inode_pointer_write(vol, &inode->blocks[14], l1, mid, 0);
-            if (result < 0) return result;
-        }
-        uint32_t current = 0;
-        result = inode_pointer_read(vol, leaf, l3, &current);
-        if (result < 0) return result;
-        if (current == 0u && alloc) {
-            spinlock_lock(&vol->lock);
-            result = alloc_block(vol, vol->alloc_group, &block);
-            spinlock_unlock(&vol->lock);
-            if (result < 0) return result;
-            inode_add_sectors(inode, vol->block_size, 1);
-            result = inode_pointer_write(vol, &leaf, l3, block, 0);
-            if (result < 0) return result;
-            result = inode_pointer_write(vol, &mid, l2, leaf, 0);
-            if (result < 0) return result;
-            result = inode_pointer_write(vol, &inode->blocks[14], l1, mid, 0);
-            if (result < 0) return result;
-        } else {
-            block = current;
-        }
-    }
-    if (block >= vol->blocks_count) return -EIO;
-    *out = block;
+/* Garante que o nivel de indirecao `*slot` exista (bloco zerado). */
+static int ensure_tier(struct ext2_vol* vol, struct ext2_inode* inode,
+                       uint32_t* slot, int alloc) {
+    if (*slot) return 0;
+    if (!alloc) return 0;
+    uint32_t fresh = 0;
+    spinlock_lock(&vol->lock);
+    int result = alloc_block(vol, vol->alloc_group, &fresh);
+    spinlock_unlock(&vol->lock);
+    if (result < 0) return result;
+    uint8_t* z = kmalloc(vol->block_size);
+    if (!z) return -ENOMEM;
+    memset(z, 0, vol->block_size);
+    result = write_block(vol, fresh, z);
+    kfree(z);
+    if (result < 0) return result;
+    *slot = fresh;
+    inode_add_sectors(inode, vol->block_size, 1);
     return 0;
 }
 
-/* Versao somente-leitura usada pelo caminho de leitura. */
+/* Indirecao simples: entrada `idx` do nivel blocks[12]. */
+static int resolve_single(struct ext2_vol* vol, struct ext2_inode* inode,
+                          uint32_t idx, int alloc, uint32_t* out) {
+    int result = ensure_tier(vol, inode, &inode->blocks[12], alloc);
+    if (result < 0) return result;
+    if (inode->blocks[12] == 0u) {
+        *out = 0;
+        return 0;
+    }
+    uint32_t value = 0;
+    result = tier_entry_read(vol, inode->blocks[12], idx, &value);
+    if (result < 0) return result;
+    if (value == 0u && alloc) {
+        spinlock_lock(&vol->lock);
+        result = alloc_block(vol, vol->alloc_group, &value);
+        spinlock_unlock(&vol->lock);
+        if (result < 0) return result;
+        result = fresh_data_block(vol, value);
+        if (result < 0) return result;
+        inode_add_sectors(inode, vol->block_size, 1);
+        result = tier_entry_write(vol, inode->blocks[12], idx, value);
+        if (result < 0) return result;
+    }
+    *out = value;
+    return 0;
+}
+
+/* Indirecao dupla: (l1, l2) sob blocks[13]. */
+static int resolve_double(struct ext2_vol* vol, struct ext2_inode* inode,
+                          uint32_t l1, uint32_t l2, int alloc, uint32_t* out) {
+    int result = ensure_tier(vol, inode, &inode->blocks[13], alloc);
+    if (result < 0) return result;
+    if (inode->blocks[13] == 0u) {
+        *out = 0;
+        return 0;
+    }
+    uint32_t mid = 0;
+    result = tier_entry_read(vol, inode->blocks[13], l1, &mid);
+    if (result < 0) return result;
+    if (mid == 0u && alloc) {
+        spinlock_lock(&vol->lock);
+        result = alloc_block(vol, vol->alloc_group, &mid);
+        spinlock_unlock(&vol->lock);
+        if (result < 0) return result;
+        inode_add_sectors(inode, vol->block_size, 1);
+        result = tier_entry_write(vol, inode->blocks[13], l1, mid);
+        if (result < 0) return result;
+    }
+    if (mid == 0u) {
+        *out = 0;
+        return 0;
+    }
+    uint32_t value = 0;
+    result = tier_entry_read(vol, mid, l2, &value);
+    if (result < 0) return result;
+    if (value == 0u && alloc) {
+        spinlock_lock(&vol->lock);
+        result = alloc_block(vol, vol->alloc_group, &value);
+        spinlock_unlock(&vol->lock);
+        if (result < 0) return result;
+        result = fresh_data_block(vol, value);
+        if (result < 0) return result;
+        inode_add_sectors(inode, vol->block_size, 1);
+        result = tier_entry_write(vol, mid, l2, value);
+        if (result < 0) return result;
+    }
+    *out = value;
+    return 0;
+}
+
+/* Indirecao tripla: (l1, l2, l3) sob blocks[14]. */
+static int resolve_triple(struct ext2_vol* vol, struct ext2_inode* inode,
+                          uint32_t l1, uint32_t l2, uint32_t l3, int alloc,
+                          uint32_t* out) {
+    int result = ensure_tier(vol, inode, &inode->blocks[14], alloc);
+    if (result < 0) return result;
+    if (inode->blocks[14] == 0u) {
+        *out = 0;
+        return 0;
+    }
+    uint32_t mid = 0;
+    result = tier_entry_read(vol, inode->blocks[14], l1, &mid);
+    if (result < 0) return result;
+    if (mid == 0u && alloc) {
+        spinlock_lock(&vol->lock);
+        result = alloc_block(vol, vol->alloc_group, &mid);
+        spinlock_unlock(&vol->lock);
+        if (result < 0) return result;
+        inode_add_sectors(inode, vol->block_size, 1);
+        result = tier_entry_write(vol, inode->blocks[14], l1, mid);
+        if (result < 0) return result;
+    }
+    if (mid == 0u) {
+        *out = 0;
+        return 0;
+    }
+    uint32_t leaf = 0;
+    result = tier_entry_read(vol, mid, l2, &leaf);
+    if (result < 0) return result;
+    if (leaf == 0u && alloc) {
+        spinlock_lock(&vol->lock);
+        result = alloc_block(vol, vol->alloc_group, &leaf);
+        spinlock_unlock(&vol->lock);
+        if (result < 0) return result;
+        inode_add_sectors(inode, vol->block_size, 1);
+        result = tier_entry_write(vol, mid, l2, leaf);
+        if (result < 0) return result;
+    }
+    if (leaf == 0u) {
+        *out = 0;
+        return 0;
+    }
+    uint32_t value = 0;
+    result = tier_entry_read(vol, leaf, l3, &value);
+    if (result < 0) return result;
+    if (value == 0u && alloc) {
+        spinlock_lock(&vol->lock);
+        result = alloc_block(vol, vol->alloc_group, &value);
+        spinlock_unlock(&vol->lock);
+        if (result < 0) return result;
+        result = fresh_data_block(vol, value);
+        if (result < 0) return result;
+        inode_add_sectors(inode, vol->block_size, 1);
+        result = tier_entry_write(vol, leaf, l3, value);
+        if (result < 0) return result;
+    }
+    *out = value;
+    return 0;
+}
+
+/* Bloco logico -> bloco fisico (0 = buraco). Com alloc, cria buracos e
+ * niveis de indirecao ausentes. Indirecao tripla inclusa. */
+static int ext2_bmap_alloc(struct ext2_vol* vol, struct ext2_inode* inode,
+                           uint64_t logical, int alloc, uint32_t* out) {
+    uint32_t per = vol->block_size / 4u;
+    if (logical < 12u) {
+        if (inode->blocks[logical] == 0u && alloc) {
+            uint32_t fresh = 0;
+            spinlock_lock(&vol->lock);
+            int result = alloc_block(vol, vol->alloc_group, &fresh);
+            spinlock_unlock(&vol->lock);
+            if (result < 0) return result;
+            result = fresh_data_block(vol, fresh);
+            if (result < 0) return result;
+            inode->blocks[logical] = fresh;
+            inode_add_sectors(inode, vol->block_size, 1);
+        }
+        uint32_t block = inode->blocks[logical];
+        if (block >= vol->blocks_count) return -EIO;
+        *out = block;
+        return 0;
+    }
+    uint64_t rest = logical - 12u;
+    if (rest < per)
+        return resolve_single(vol, inode, (uint32_t)rest, alloc, out);
+    rest -= per;
+    if (rest < (uint64_t)per * per) {
+        uint32_t l1 = (uint32_t)(rest / per);
+        uint32_t l2 = (uint32_t)(rest % per);
+        return resolve_double(vol, inode, l1, l2, alloc, out);
+    }
+    rest -= (uint64_t)per * per;
+    uint64_t p2 = (uint64_t)per * per;
+    if (rest >= p2 * per) return -EFBIG;
+    uint32_t l1 = (uint32_t)(rest / p2);
+    uint64_t tail = rest % p2;
+    uint32_t l2 = (uint32_t)(tail / per);
+    uint32_t l3 = (uint32_t)(tail % per);
+    return resolve_triple(vol, inode, l1, l2, l3, alloc, out);
+}
+
+/* Versao somente-leitura do caminho de leitura. */
 static int ext2_bmap(const struct ext2_vol* vol,
                      const struct ext2_inode* inode, uint64_t logical,
                      uint32_t* out) {
@@ -765,18 +854,60 @@ ssize_t ext2_read(struct ext2_vol* vol, const struct ext2_inode* inode,
 
 /* -------------------------------------------------------------- escrita */
 
+/* Zera [from, to) do arquivo (usado na extensao alem do EOF: blocos vem do
+ * disco com conteudo antigo e o intervalo precisa ler zero). Aloca os
+ * blocos que tocar. */
+static int zero_range(struct ext2_vol* vol, struct ext2_inode* inode,
+                      uint64_t from, uint64_t to) {
+    static uint8_t zeros[512];        /* BSS: sempre zero */
+    int result = 0;
+    while (from < to && result == 0) {
+        uint64_t logical = from / vol->block_size;
+        uint32_t within = (uint32_t)(from % vol->block_size);
+        size_t chunk = vol->block_size - within;
+        if (chunk > (size_t)(to - from)) chunk = (size_t)(to - from);
+        if (chunk > sizeof(zeros)) chunk = sizeof(zeros);
+        uint32_t block = 0;
+        result = ext2_bmap_alloc(vol, inode, logical, 1, &block);
+        if (result < 0) return result;
+        result = blk_write_bytes(vol->dev,
+                                 (uint64_t)block * vol->block_size + within,
+                                 zeros, chunk);
+        from += chunk;
+    }
+    return result;
+}
+
 ssize_t ext2_write(struct ext2_vol* vol, struct ext2_inode* inode,
                    uint64_t offset, const void* buf, size_t count) {
     if (!vol || !inode || (!buf && count)) return -EINVAL;
     if (vol->dev->readonly) return -EROFS;
     uint32_t kind = inode->mode & EXT2_S_IFMT;
     if (kind == EXT2_S_IFDIR) return -EISDIR;
-    if (kind != EXT2_S_IFREG) return -EINVAL;
+    if (kind != EXT2_S_IFREG && kind != EXT2_S_IFLNK) return -EINVAL;
     if (count > 0x7FFFFFFFu) count = 0x7FFFFFFFu;
     if (offset + count > 0xFFFFFFFFull &&
         !(vol->rev == EXT2_DYNAMIC_REV &&
           (vol->ro_compat & EXT2_FEATURE_RO_COMPAT_LARGE_FILE)))
         return -EFBIG;
+
+    /* POSIX: escrita alem do EOF deixa o intervalo [size, offset) lendo
+     * zero. Blocos recem-alocados vem do disco com conteudo antigo, entao o
+     * fim do bloco do EOF e o comeco do bloco do offset sao zerados; buracos
+     * intermediarios continuam buracos (leem zero). */
+    int result = 0;
+    if (offset > inode->size) {
+        uint64_t lo = inode->size;
+        uint64_t bs = vol->block_size;
+        if (lo / bs == offset / bs) {
+            result = zero_range(vol, inode, lo, offset);
+        } else {
+            result = zero_range(vol, inode, lo, (lo / bs + 1) * bs);
+            if (result == 0 && offset % bs != 0)
+                result = zero_range(vol, inode, (offset / bs) * bs, offset);
+        }
+        if (result < 0) return result;
+    }
 
     const uint8_t* in = buf;
     size_t done = 0;
@@ -788,7 +919,7 @@ ssize_t ext2_write(struct ext2_vol* vol, struct ext2_inode* inode,
         if (chunk > count - done) chunk = count - done;
 
         uint32_t block = 0;
-        int result = ext2_bmap_alloc(vol, inode, logical, 1, &block);
+        result = ext2_bmap_alloc(vol, inode, logical, 1, &block);
         if (result < 0) return done ? (ssize_t)done : result;
         result = blk_write_bytes(vol->dev,
                                  (uint64_t)block * vol->block_size + within,
@@ -803,10 +934,10 @@ ssize_t ext2_write(struct ext2_vol* vol, struct ext2_inode* inode,
     return (ssize_t)done;
 }
 
-/* Percorre os blocos de um inode a partir do bloco logico `from`, chamando
- * `visit` (nao-NULL) e liberando quando `free_them`. */
-static int walk_blocks(struct ext2_vol* vol, struct ext2_inode* inode,
-                       uint64_t from, uint64_t to, bool free_them) {
+/* Libera os blocos de dados nos intervalos de blocos logicos [from, to) e
+ * zera os ponteiros correspondentes (inclusive dentro dos niveis). */
+static int free_data_range(struct ext2_vol* vol, struct ext2_inode* inode,
+                           uint64_t from, uint64_t to) {
     uint32_t per = vol->block_size / 4u;
     for (uint64_t logical = from; logical < to; logical++) {
         uint32_t block = 0;
@@ -817,69 +948,80 @@ static int walk_blocks(struct ext2_vol* vol, struct ext2_inode* inode,
             if (result < 0) return result;
             inode_add_sectors(inode, vol->block_size, -1);
         }
-        /* zera o ponteiro correspondente */
         if (logical < 12u) {
             inode->blocks[logical] = 0u;
         } else if (logical < 12u + per) {
-            (void)inode_pointer_write(vol, &inode->blocks[12],
-                                      (uint32_t)(logical - 12u), 0, 0);
+            if (inode->blocks[12])
+                (void)tier_entry_write(vol, inode->blocks[12],
+                                       (uint32_t)(logical - 12u), 0u);
         } else if (logical < 12u + per + (uint64_t)per * per) {
             uint64_t index = logical - 12u - per;
             uint32_t l1 = (uint32_t)(index / per);
             uint32_t l2 = (uint32_t)(index % per);
-            uint32_t mid = inode->blocks[13];
-            uint32_t leaf = 0;
-            result = inode_pointer_read(vol, mid, l1, &leaf);
-            if (result < 0) return result;
-            (void)inode_pointer_write(vol, &leaf, l2, 0, 0);
-            (void)inode_pointer_write(vol, &inode->blocks[13], l1, leaf, 0);
+            if (inode->blocks[13]) {
+                uint32_t mid = 0;
+                (void)tier_entry_read(vol, inode->blocks[13], l1, &mid);
+                if (mid) (void)tier_entry_write(vol, mid, l2, 0u);
+            }
         } else {
             uint64_t index = logical - 12u - per - (uint64_t)per * per;
-            uint32_t l1 = (uint32_t)(index / ((uint64_t)per * per));
-            uint64_t rest = index % ((uint64_t)per * per);
-            uint32_t l2 = (uint32_t)(rest / per);
-            uint32_t l3 = (uint32_t)(rest % per);
-            uint32_t top = inode->blocks[14];
-            uint32_t mid = 0, leaf = 0;
-            (void)inode_pointer_read(vol, top, l1, &mid);
-            (void)inode_pointer_read(vol, mid, l2, &leaf);
-            (void)inode_pointer_write(vol, &leaf, l3, 0, 0);
-            (void)inode_pointer_write(vol, &mid, l2, leaf, 0);
-            (void)inode_pointer_write(vol, &inode->blocks[14], l1, mid, 0);
+            uint64_t p2 = (uint64_t)per * per;
+            uint32_t l1 = (uint32_t)(index / p2);
+            uint64_t tail = index % p2;
+            uint32_t l2 = (uint32_t)(tail / per);
+            uint32_t l3 = (uint32_t)(tail % per);
+            if (inode->blocks[14]) {
+                uint32_t mid = 0, leaf = 0;
+                (void)tier_entry_read(vol, inode->blocks[14], l1, &mid);
+                if (mid) {
+                    (void)tier_entry_read(vol, mid, l2, &leaf);
+                    if (leaf) (void)tier_entry_write(vol, leaf, l3, 0u);
+                }
+            }
         }
     }
     return 0;
 }
 
-/* Libera os blocos indiretos que ficaram inteiramente zerados. */
-static int free_indirect_tiers(struct ext2_vol* vol, struct ext2_inode* inode) {
+/* Poda recursiva: libera niveis de indirecao que ficaram vazios. `depth` =
+ * quantos niveis existem abaixo deste nivel (0 = nivel de dados). */
+static int prune_tier(struct ext2_vol* vol, struct ext2_inode* inode,
+                      uint32_t* slot, int depth) {
+    if (*slot == 0u) return 0;
+    uint32_t tier = *slot;
     uint32_t per = vol->block_size / 4u;
-    static const uint32_t slots[3] = {12u, 13u, 14u};
-    for (int tier = 0; tier < 3; tier++) {
-        uint32_t top = inode->blocks[slots[tier]];
-        if (top == 0u) continue;
-        uint8_t* data = kmalloc(vol->block_size);
-        if (!data) return -ENOMEM;
-        int result = read_block(vol, top, data);
-        if (result < 0) {
-            kfree(data);
-            return result;
+    int result = 0;
+    if (depth > 0) {
+        for (uint32_t i = 0; i < per && result == 0; i++) {
+            uint32_t child = 0;
+            result = tier_entry_read(vol, tier, i, &child);
+            if (result < 0) break;
+            if (child == 0u) continue;
+            result = prune_tier(vol, inode, &child, depth - 1);
+            if (result < 0) break;
+            if (child == 0u)
+                result = tier_entry_write(vol, tier, i, 0u);
         }
-        bool empty = true;
-        for (uint32_t i = 0; i < per; i++) {
-            if (le32(data + i * 4u) != 0u) {
-                empty = false;
-                break;
-            }
-        }
-        kfree(data);
-        if (!empty) continue;
-        result = free_block(vol, top);
+    }
+    if (result < 0) return result;
+    bool empty = false;
+    result = tier_all_zero(vol, tier, &empty);
+    if (result < 0) return result;
+    if (empty) {
+        result = free_block(vol, tier);
         if (result < 0) return result;
-        inode->blocks[slots[tier]] = 0u;
+        *slot = 0u;
         inode_add_sectors(inode, vol->block_size, -1);
     }
     return 0;
+}
+
+static int prune_indirect(struct ext2_vol* vol, struct ext2_inode* inode) {
+    int result = prune_tier(vol, inode, &inode->blocks[14], 2);
+    if (result < 0) return result;
+    result = prune_tier(vol, inode, &inode->blocks[13], 1);
+    if (result < 0) return result;
+    return prune_tier(vol, inode, &inode->blocks[12], 0);
 }
 
 int ext2_truncate(struct ext2_vol* vol, struct ext2_inode* inode,
@@ -892,10 +1034,19 @@ int ext2_truncate(struct ext2_vol* vol, struct ext2_inode* inode,
     uint64_t old_blocks = (inode->size + vol->block_size - 1u) / vol->block_size;
     uint64_t new_blocks = (new_size + vol->block_size - 1u) / vol->block_size;
     if (new_blocks < old_blocks) {
-        int result = walk_blocks(vol, inode, new_blocks, old_blocks, true);
+        int result = free_data_range(vol, inode, new_blocks, old_blocks);
         if (result < 0) return result;
-        result = free_indirect_tiers(vol, inode);
+        result = prune_indirect(vol, inode);
         if (result < 0) return result;
+    } else if (new_size > inode->size) {
+        /* crescer: a cauda do bloco do EOF antigo le zero (POSIX) */
+        uint64_t lo = inode->size;
+        if (lo % vol->block_size != 0) {
+            int result = zero_range(vol, inode, lo,
+                                    (lo / vol->block_size + 1u) *
+                                        vol->block_size);
+            if (result < 0) return result;
+        }
     }
     inode->size = new_size;
     return write_inode(vol, inode);
@@ -982,21 +1133,6 @@ int ext2_readdir(struct ext2_vol* vol, const struct ext2_inode* dir,
     return 1;
 }
 
-/* Divide a entrada em `pos` para abrir espaco para uma de `needed` bytes.
- * `block` ja esta lido. Devolve 1 se abriu espaco, 0 se nao coube. */
-static int dir_split(uint8_t* block, uint32_t pos, uint32_t needed) {
-    uint32_t ino = le32(block + pos);
-    uint32_t rec = le16(block + pos + 4);
-    uint32_t nlen = block[pos + 6];
-    if (ino == 0u) return rec >= needed ? 1 : 0;
-    uint32_t used = (8u + nlen + 3u) & ~3u;
-    if (rec - used >= needed) {
-        put16(block + pos + 4, (uint16_t)used);
-        return 1;
-    }
-    return 0;
-}
-
 static int dirent_type(const struct ext2_vol* vol, uint16_t mode) {
     if (!(vol->incompat & EXT2_FEATURE_INCOMPAT_FILETYPE)) return 0;
     switch (mode & EXT2_S_IFMT) {
@@ -1008,12 +1144,14 @@ static int dirent_type(const struct ext2_vol* vol, uint16_t mode) {
     }
 }
 
-/* Insere (ino, name) em `dir`. -ENOSPC quando nao ha espaco nem blocos. */
+/* Insere (ino, name) em `dir`. Divide entradas com folga, consome entradas
+ * livres inteiras e, se necessario, anexa um bloco novo. */
 static int dir_insert(struct ext2_vol* vol, struct ext2_inode* dir,
                       const char* name, uint32_t ino, uint16_t mode) {
     size_t nlen = strlen(name);
     if (nlen == 0u || nlen > EXT2_NAME_MAX) return -EINVAL;
     uint32_t needed = (uint32_t)((8u + nlen + 3u) & ~3u);
+    if (needed > vol->block_size) return -ENAMETOOLONG;
 
     uint64_t nblocks = (dir->size + vol->block_size - 1u) / vol->block_size;
     uint8_t* block = kmalloc(vol->block_size);
@@ -1031,6 +1169,11 @@ static int dir_insert(struct ext2_vol* vol, struct ext2_inode* dir,
             }
             result = read_block(vol, phys, block);
         } else {
+            if (lb >= 12u) {
+                /* diretorio maior que 12 KiB precisaria de indirecao */
+                kfree(block);
+                return -ENOSPC;
+            }
             spinlock_lock(&vol->lock);
             result = alloc_block(vol, vol->alloc_group, &phys);
             spinlock_unlock(&vol->lock);
@@ -1038,49 +1181,78 @@ static int dir_insert(struct ext2_vol* vol, struct ext2_inode* dir,
                 kfree(block);
                 return result;
             }
-            memset(block, 0, vol->block_size);
             fresh = true;
-            dir->size += vol->block_size;
-            inode_add_sectors(dir, vol->block_size, 1);
         }
         if (result < 0) {
             kfree(block);
             return result;
         }
 
+        if (fresh) {
+            /* bloco novo: unica entrada cobrindo o bloco inteiro */
+            memset(block, 0, vol->block_size);
+            put32(block + 0, ino);
+            put16(block + 4, (uint16_t)vol->block_size);
+            block[6] = (uint8_t)nlen;
+            block[7] = (uint8_t)dirent_type(vol, mode);
+            memcpy(block + 8, name, nlen);
+            result = write_block(vol, phys, block);
+            if (result == 0) {
+                dir->blocks[lb] = phys;      /* o bloco novo e do diretorio */
+                dir->size += vol->block_size;
+                inode_add_sectors(dir, vol->block_size, 1);
+                result = write_inode(vol, dir);
+            }
+            kfree(block);
+            return result;
+        }
+
         uint32_t pos = 0;
-        while (pos < vol->block_size) {
+        while (pos + 8u <= vol->block_size) {
             uint32_t rec = le16(block + pos + 4);
             if (rec < 8u || pos + rec > vol->block_size) {
                 kfree(block);
                 return -EIO;
             }
-            if (dir_split(block, pos, needed)) {
-                uint32_t rec_now = le16(block + pos + 4);
-                uint32_t at = pos + rec_now;
+            uint32_t entry_ino = le32(block + pos);
+            uint32_t entry_nlen = block[pos + 6];
+            if (entry_ino != 0u) {
+                uint32_t used = (8u + entry_nlen + 3u) & ~3u;
+                if (used > rec || rec - used < needed) {
+                    pos += rec;
+                    continue;
+                }
+                /* encolhe a entrada existente e cria a nova na cauda */
+                uint32_t at = pos + used;
+                put16(block + pos + 4, (uint16_t)used);
                 put32(block + at, ino);
-                put16(block + at + 4, (uint16_t)(rec - rec_now));
+                put16(block + at + 4, (uint16_t)(rec - used));
                 block[at + 6] = (uint8_t)nlen;
                 block[at + 7] = (uint8_t)dirent_type(vol, mode);
                 memcpy(block + at + 8, name, nlen);
                 result = write_block(vol, phys, block);
                 kfree(block);
-                if (result < 0) return result;
-                return write_inode(vol, dir);
+                return result < 0 ? result : write_inode(vol, dir);
+            }
+            if (rec >= needed) {
+                /* entrada livre: consome-a inteira */
+                put32(block + pos, ino);
+                put16(block + pos + 4, (uint16_t)rec);
+                block[pos + 6] = (uint8_t)nlen;
+                block[pos + 7] = (uint8_t)dirent_type(vol, mode);
+                memcpy(block + pos + 8, name, nlen);
+                result = write_block(vol, phys, block);
+                kfree(block);
+                return result < 0 ? result : write_inode(vol, dir);
             }
             pos += rec;
-        }
-        if (fresh) {
-            /* bloco novo sem espaco (needed > block_size): nao deveria
-             * acontecer com nomes <= 255 */
-            break;
         }
     }
     kfree(block);
     return -ENOSPC;
 }
 
-/* Remove `name` de `dir`; devolve o inodo da entrada removida. */
+/* Remove `name` de `dir`; devolve o inodo da entrada removida em ino_out. */
 static int dir_remove(struct ext2_vol* vol, struct ext2_inode* dir,
                       const char* name, uint32_t* ino_out) {
     uint64_t nblocks = (dir->size + vol->block_size - 1u) / vol->block_size;
@@ -1114,14 +1286,11 @@ static int dir_remove(struct ext2_vol* vol, struct ext2_inode* dir,
                 memcmp(block + pos + 8, name, nlen) == 0) {
                 *ino_out = entry_ino;
                 put32(block + pos, 0u);
-                /* coalesce com a seguinte se tambem livre */
                 uint32_t next = pos + rec;
-                if (next < vol->block_size && le32(block + next) == 0u) {
+                if (next + 8u <= vol->block_size && le32(block + next) == 0u) {
                     uint32_t next_rec = le16(block + next + 4);
-                    put16(block + pos + 4,
-                          (uint16_t)(rec + next_rec));
+                    put16(block + pos + 4, (uint16_t)(rec + next_rec));
                 }
-                /* coalesce com a anterior se livre */
                 if (prev != pos && le32(block + prev) == 0u) {
                     uint32_t prev_rec = le16(block + prev + 4);
                     uint32_t now_rec = le16(block + pos + 4);
@@ -1217,6 +1386,130 @@ static int dir_set_dotdot(struct ext2_vol* vol, struct ext2_inode* dir,
 
 /* ------------------------------------------------------------- caminhos */
 
+/* Le o alvo de um symlink (rapido: inline em i_block; lento: um bloco). */
+static int symlink_target(struct ext2_vol* vol, const struct ext2_inode* link,
+                          char* buf, size_t cap) {
+    if (!link || (link->mode & EXT2_S_IFMT) != EXT2_S_IFLNK) return -EINVAL;
+    uint64_t size = link->size;
+    if (size == 0u || size >= cap) return size >= cap ? -ENAMETOOLONG : -EIO;
+    if (size < EXT2_SYMLINK_INLINE_MAX && link->sectors512 == 0u) {
+        memcpy(buf, link->blocks, (size_t)size);
+        buf[size] = '\0';
+        return 0;
+    }
+    ssize_t got = ext2_read(vol, link, 0, buf, (size_t)size);
+    if (got < 0) return (int)got;
+    buf[got] = '\0';
+    return 0;
+}
+
+/* Resolve `path` seguindo symlinks (limite de profundidade = 8). Alvos
+ * relativos sao resolvidos a partir do diretorio do link. Com
+ * follow_final == 0, um symlink no ULTIMO componente e devolvido como esta
+ * (lstat/readlink). */
+static int resolve_follow(struct ext2_vol* vol, const char* path,
+                          struct ext2_inode* out, int depth, int follow_final) {
+    if (depth > 8) return -ELOOP;
+    char dirpath[384];      /* diretorio corrente, SEMPRE com '/' no fim */
+    size_t dir_len = 0;
+    dirpath[0] = '\0';
+    struct ext2_inode inode;
+    int result = read_inode(vol, EXT2_ROOT_INO, &inode);
+    if (result < 0) return result;
+    if ((inode.mode & EXT2_S_IFMT) != EXT2_S_IFDIR) return -EINVAL;
+    uint32_t current = EXT2_ROOT_INO;
+
+    const char* cursor = path;
+    for (;;) {
+        while (*cursor == '/') cursor++;
+        if (!*cursor) break;
+        const char* start = cursor;
+        while (*cursor && *cursor != '/') cursor++;
+        size_t length = (size_t)(cursor - start);
+        if (length > EXT2_NAME_MAX) return -ENAMETOOLONG;
+        char name[EXT2_NAME_MAX + 1];
+        memcpy(name, start, length);
+        name[length] = '\0';
+
+        if (strcmp(name, ".") == 0) continue;
+        if (strcmp(name, "..") == 0 && current == EXT2_ROOT_INO) continue;
+        if ((inode.mode & EXT2_S_IFMT) != EXT2_S_IFDIR) return -ENOTDIR;
+
+        struct ext2_dirent entry;
+        result = dir_scan(vol, &inode, name, 0, &entry);
+        if (result < 0) return result;
+        if (result == 0) return -ENOENT;
+
+        struct ext2_inode child;
+        result = read_inode(vol, entry.ino, &child);
+        if (result < 0) return result;
+
+        if ((child.mode & EXT2_S_IFMT) == EXT2_S_IFLNK) {
+            bool last = true;
+            const char* peek = cursor;
+            while (*peek == '/') peek++;
+            if (*peek) last = false;
+            if (last && !follow_final) {
+                *out = child;
+                return 0;
+            }
+            char target[EXT2_NAME_MAX + 1];
+            result = symlink_target(vol, &child, target, sizeof(target));
+            if (result < 0) return result;
+            /* novo caminho: alvo (absoluto ou relativo ao diretorio) + resto */
+            char combined[512];
+            size_t used = 0;
+            if (target[0] != '/') {
+                if (dir_len >= sizeof(combined)) return -ENAMETOOLONG;
+                memcpy(combined, dirpath, dir_len);
+                used = dir_len;
+            }
+            size_t tlen = strlen(target);
+            if (used + tlen + 2 >= sizeof(combined)) return -ENAMETOOLONG;
+            memcpy(combined + used, target, tlen);
+            used += tlen;
+            if (*cursor) {
+                combined[used++] = '/';
+                size_t rest_len = strlen(cursor);
+                if (used + rest_len >= sizeof(combined)) return -ENAMETOOLONG;
+                memcpy(combined + used, cursor, rest_len + 1);
+            } else {
+                combined[used] = '\0';
+            }
+            return resolve_follow(vol, combined, out, depth + 1, follow_final);
+        }
+
+        current = entry.ino;
+        inode = child;
+        if (dir_len + length + 2 >= sizeof(dirpath)) return -ENAMETOOLONG;
+        memcpy(dirpath + dir_len, name, length);
+        dir_len += length;
+        dirpath[dir_len++] = '/';
+        dirpath[dir_len] = '\0';
+    }
+    *out = inode;
+    return 0;
+}
+
+static int resolve_path(struct ext2_vol* vol, const char* path,
+                        struct ext2_inode* out) {
+    return resolve_follow(vol, path, out, 0, 1);
+}
+
+/* Como resolve_path, mas NAO segue um symlink no ultimo componente. */
+static int resolve_nofollow(struct ext2_vol* vol, const char* path,
+                            struct ext2_inode* out) {
+    return resolve_follow(vol, path, out, 0, 0);
+}
+
+static int resolve_dir(struct ext2_vol* vol, const char* path,
+                       struct ext2_inode* out) {
+    int result = resolve_path(vol, path, out);
+    if (result < 0) return result;
+    if ((out->mode & EXT2_S_IFMT) != EXT2_S_IFDIR) return -ENOTDIR;
+    return 0;
+}
+
 /* Divide `path` em (diretorio pai, ultimo componente). */
 static int split_path(const char* path, char* dir_buf, size_t dir_cap,
                       const char** base) {
@@ -1248,64 +1541,23 @@ static int resolve_parent(struct ext2_vol* vol, const char* path,
                           struct ext2_inode* parent_out) {
     int result = split_path(path, dir_buf, dir_cap, base);
     if (result < 0) return result;
-    result = resolve_parent_path(vol, dir_buf, parent_out);
-    return result;
-}
-
-static int resolve_path(struct ext2_vol* vol, const char* path,
-                        struct ext2_inode* out) {
-    if (!vol || !path || !out) return -EINVAL;
-    uint32_t current = EXT2_ROOT_INO;
-    struct ext2_inode inode;
-    int result = read_inode(vol, current, &inode);
-    if (result < 0) return result;
-    if ((inode.mode & EXT2_S_IFMT) != EXT2_S_IFDIR) return -EINVAL;
-
-    const char* cursor = path;
-    while (*cursor) {
-        while (*cursor == '/') cursor++;
-        if (!*cursor) break;
-        const char* start = cursor;
-        while (*cursor && *cursor != '/') cursor++;
-        size_t length = (size_t)(cursor - start);
-        if (length > EXT2_NAME_MAX) return -ENAMETOOLONG;
-        char name[EXT2_NAME_MAX + 1];
-        memcpy(name, start, length);
-        name[length] = '\0';
-
-        if (strcmp(name, ".") == 0) continue;
-        if (strcmp(name, "..") == 0 && current == EXT2_ROOT_INO) continue;
-        if ((inode.mode & EXT2_S_IFMT) != EXT2_S_IFDIR) return -ENOTDIR;
-
-        struct ext2_dirent entry;
-        result = dir_scan(vol, &inode, name, 0, &entry);
-        if (result < 0) return result;
-        if (result == 0) return -ENOENT;
-        current = entry.ino;
-        result = read_inode(vol, current, &inode);
-        if (result < 0) return result;
-    }
-    *out = inode;
-    return 0;
-}
-
-/* Resolve `path` como diretorio ("" e "/" = raiz). */
-static int resolve_dir(struct ext2_vol* vol, const char* path,
-                       struct ext2_inode* out) {
-    int result = resolve_path(vol, path, out);
-    if (result < 0) return result;
-    if ((out->mode & EXT2_S_IFMT) != EXT2_S_IFDIR) return -ENOTDIR;
-    return 0;
-}
-
-static int resolve_parent_path(struct ext2_vol* vol, const char* path,
-                               struct ext2_inode* out) {
-    return resolve_dir(vol, path, out);
+    return resolve_dir(vol, dir_buf, parent_out);
 }
 
 int ext2_lookup(struct ext2_vol* vol, const char* path,
                 struct ext2_inode* out) {
     return resolve_path(vol, path, out);
+}
+
+int ext2_readlink(struct ext2_vol* vol, const char* path, char* buf,
+                  size_t size) {
+    struct ext2_inode link;
+    int result = resolve_nofollow(vol, path, &link);
+    if (result < 0) return result;
+    if ((link.mode & EXT2_S_IFMT) != EXT2_S_IFLNK) return -EINVAL;
+    result = symlink_target(vol, &link, buf, size);
+    if (result < 0) return result;
+    return (int)strlen(buf);
 }
 
 /* -------------------------------------------------- criacao/remocao */
@@ -1319,6 +1571,7 @@ static int make_inode(struct ext2_vol* vol, const char* path, uint16_t mode,
                                 &parent);
     if (result < 0) return result;
     if (strlen(base) > EXT2_NAME_MAX) return -ENAMETOOLONG;
+    if (!ext2_permitted(&parent, 2)) return -EACCES;
 
     struct ext2_dirent existing;
     result = dir_scan(vol, &parent, base, 0, &existing);
@@ -1326,8 +1579,7 @@ static int make_inode(struct ext2_vol* vol, const char* path, uint16_t mode,
     if (result > 0) return -EEXIST;
 
     uint32_t ino = 0;
-    uint16_t group = 0;
-    result = alloc_inode(vol, &ino, &group);
+    result = alloc_inode(vol, &ino);
     if (result < 0) return result;
 
     struct ext2_inode inode;
@@ -1335,9 +1587,6 @@ static int make_inode(struct ext2_vol* vol, const char* path, uint16_t mode,
     inode.ino = ino;
     inode.mode = mode;
     inode.links = 1;
-    inode.size = 0;
-    inode.uid = 0;
-    inode.gid = 0;
     result = write_inode(vol, &inode);
     if (result < 0) return result;
 
@@ -1359,65 +1608,49 @@ int ext2_create(struct ext2_vol* vol, const char* path,
 int ext2_symlink(struct ext2_vol* vol, const char* path, const char* target) {
     if (vol->dev->readonly) return -EROFS;
     size_t length = strlen(target);
-    if (length > EXT2_NAME_MAX) return -ENAMETOOLONG;
+    if (length == 0u || length > EXT2_NAME_MAX) return -EINVAL;
 
-    struct ext2_inode inode;
-    int result = make_inode(vol, path, 0120777u, &inode);
-    if (result < 0) return result;
+    if (length < EXT2_SYMLINK_INLINE_MAX) {
+        /* rapido: alvo inline nos 60 bytes de i_block, sem blocos */
+        char dir_buf[256];
+        const char* base = NULL;
+        struct ext2_inode parent;
+        int result = resolve_parent(vol, path, dir_buf, sizeof(dir_buf),
+                                    &base, &parent);
+        if (result < 0) return result;
 
-    if (length < 60u) {
-        /* symlink rapido: alvo inline nos 60 bytes de i_block */
-        uint8_t raw[EXT2_INODE_CORE];
-        memset(raw, 0, sizeof(raw));
-        uint32_t group = (inode.ino - 1u) / vol->inodes_per_group;
-        uint32_t index = (inode.ino - 1u) % vol->inodes_per_group;
-        uint8_t gd[EXT2_GD_SIZE];
-        (void)gd_read(vol, group, gd);
-        uint64_t offset = (uint64_t)le32(gd + 8) * vol->block_size +
-                          (uint64_t)index * vol->inode_size;
-        (void)blk_read_bytes(vol->dev, offset, raw, sizeof(raw));
-        memcpy(raw + 40, target, length);
-        put32(raw + 28, 0u);            /* i_blocks = 0 */
-        (void)blk_write_bytes(vol->dev, offset, raw, sizeof(raw));
+        struct ext2_dirent existing;
+        result = dir_scan(vol, &parent, base, 0, &existing);
+        if (result < 0) return result;
+        if (result > 0) return -EEXIST;
+
+        uint32_t ino = 0;
+        result = alloc_inode(vol, &ino);
+        if (result < 0) return result;
+
+        struct ext2_inode inode;
+        memset(&inode, 0, sizeof(inode));
+        inode.ino = ino;
+        inode.mode = 0120777u;
+        inode.links = 1;
+        inode.size = length;
+        memcpy(inode.blocks, target, length);   /* i_block = alvo */
+        result = write_inode(vol, &inode);
+        if (result < 0) return result;
+        result = dir_insert(vol, &parent, base, ino, inode.mode);
+        if (result < 0) {
+            (void)free_inode(vol, ino);
+            return result;
+        }
         return 0;
     }
 
-    /* symlink lento: um bloco de dados com o alvo */
-    struct ext2_inode fresh;
-    int r = read_inode(vol, inode.ino, &fresh);
-    if (r < 0) return r;
-    r = ext2_write(vol, &fresh, 0, target, length);
-    if (r < 0) return r;
-    return 0;
-}
-
-int ext2_readlink(struct ext2_vol* vol, const char* path, char* buf,
-                  size_t size) {
+    /* lento: arquivo normal com o alvo como conteudo */
     struct ext2_inode inode;
-    int result = resolve_path(vol, path, &inode);
+    int result = make_inode(vol, path, 0120777u, &inode);
     if (result < 0) return result;
-    if ((inode.mode & EXT2_S_IFMT) != EXT2_S_IFLNK) return -EINVAL;
-    if (inode.size < 60u && inode.sectors512 == 0u) {
-        /* rapido: le o inline do disco */
-        uint32_t group = (inode.ino - 1u) / vol->inodes_per_group;
-        uint32_t index = (inode.ino - 1u) % vol->inodes_per_group;
-        uint8_t gd[EXT2_GD_SIZE];
-        (void)gd_read(vol, group, gd);
-        uint64_t offset = (uint64_t)le32(gd + 8) * vol->block_size +
-                          (uint64_t)index * vol->inode_size;
-        uint8_t raw[EXT2_INODE_CORE];
-        memset(raw, 0, sizeof(raw));
-        (void)blk_read_bytes(vol->dev, offset, raw, sizeof(raw));
-        size_t length = inode.size < size ? inode.size : size - 1u;
-        memcpy(buf, raw + 40, length);
-        buf[length] = '\0';
-        return (int)length;
-    }
-    if (inode.size >= size) return -ENAMETOOLONG;
-    result = ext2_read(vol, &inode, 0, buf, inode.size);
-    if (result < 0) return result;
-    buf[result] = '\0';
-    return result;
+    ssize_t written = ext2_write(vol, &inode, 0, target, length);
+    return written < 0 ? (int)written : 0;
 }
 
 int ext2_mkdir(struct ext2_vol* vol, const char* path) {
@@ -1428,14 +1661,18 @@ int ext2_mkdir(struct ext2_vol* vol, const char* path) {
     int result = resolve_parent(vol, path, dir_buf, sizeof(dir_buf), &base,
                                 &parent);
     if (result < 0) return result;
+    if (!ext2_permitted(&parent, 2 | 1)) return -EACCES;
 
     struct ext2_dirent existing;
     result = dir_scan(vol, &parent, base, 0, &existing);
     if (result < 0) return result;
     if (result > 0) return -EEXIST;
 
+    result = make_inode(vol, path, 0040755u, NULL);
+    if (result < 0) return result;
+
     struct ext2_inode inode;
-    result = make_inode(vol, path, 0040755u, &inode);
+    result = resolve_path(vol, path, &inode);
     if (result < 0) return result;
 
     /* bloco do diretorio com "." e ".." */
@@ -1470,19 +1707,22 @@ int ext2_mkdir(struct ext2_vol* vol, const char* path) {
     result = write_inode(vol, &inode);
     if (result < 0) return result;
 
-    parent.links++;
-    if ((parent.mode & EXT2_S_IFMT) == EXT2_S_IFDIR) {
-        /* used_dirs_count do grupo do novo diretorio */
-        uint32_t group = (inode.ino - 1u) / vol->inodes_per_group;
-        (void)gd_adjust(vol, group, 16, 1);
-    }
-    return write_inode(vol, &parent);
+    /* re-le o pai (make_inode/dir_insert podem ter mudado o tamanho dele) */
+    struct ext2_inode fresh_parent;
+    result = read_inode(vol, parent.ino, &fresh_parent);
+    if (result < 0) return result;
+    fresh_parent.links++;
+    result = write_inode(vol, &fresh_parent);
+    if (result < 0) return result;
+
+    uint32_t group = (inode.ino - 1u) / vol->inodes_per_group;
+    return gd_adjust(vol, group, 16, 1);
 }
 
 int ext2_rmdir(struct ext2_vol* vol, const char* path) {
     if (vol->dev->readonly) return -EROFS;
     struct ext2_inode dir;
-    int result = resolve_path(vol, path, &dir);
+    int result = resolve_nofollow(vol, path, &dir);
     if (result < 0) return result;
     if ((dir.mode & EXT2_S_IFMT) != EXT2_S_IFDIR) return -ENOTDIR;
     if (dir.ino == EXT2_ROOT_INO) return -EBUSY;
@@ -1491,39 +1731,51 @@ int ext2_rmdir(struct ext2_vol* vol, const char* path) {
     result = dir_empty(vol, &dir, &empty);
     if (result < 0) return result;
     if (!empty) return -ENOTEMPTY;
-
     char dir_buf[256];
     const char* base = NULL;
     struct ext2_inode parent;
     result = resolve_parent(vol, path, dir_buf, sizeof(dir_buf), &base,
                             &parent);
     if (result < 0) return result;
+    if (!ext2_permitted(&parent, 2 | 1)) return -EACCES;
 
     uint32_t removed = 0;
     result = dir_remove(vol, &parent, base, &removed);
     if (result < 0) return result;
 
-    /* libera o bloco de dados */
-    result = walk_blocks(vol, &dir, 0, 1, true);
+    result = free_data_range(vol, &dir, 0,
+                             (dir.size + vol->block_size - 1u) /
+                                 vol->block_size);
     if (result < 0) return result;
 
-    dir.links = 0;
-    dir.size = 0;
-    result = write_inode(vol, &dir);
-    if (result < 0) return result;
-    result = free_inode(vol, dir.ino);
+    result = kill_inode(vol, dir.ino);
     if (result < 0) return result;
 
-    parent.links--;
+    struct ext2_inode fresh_parent;
+    result = read_inode(vol, parent.ino, &fresh_parent);
+    if (result < 0) return result;
+    fresh_parent.links--;
+    result = write_inode(vol, &fresh_parent);
+    if (result < 0) return result;
+
     uint32_t group = (dir.ino - 1u) / vol->inodes_per_group;
-    (void)gd_adjust(vol, group, 16, -1);
-    return write_inode(vol, &parent);
+    return gd_adjust(vol, group, 16, -1);
+}
+
+/* Blocos de dados de um inode (0 para symlink rapido: o alvo e inline em
+ * i_block, nao sao numeros de bloco). */
+static uint64_t inode_data_blocks(const struct ext2_vol* vol,
+                                  const struct ext2_inode* inode) {
+    if ((inode->mode & EXT2_S_IFMT) == EXT2_S_IFLNK &&
+        inode->size < EXT2_SYMLINK_INLINE_MAX && inode->sectors512 == 0u)
+        return 0;
+    return (inode->size + vol->block_size - 1u) / vol->block_size;
 }
 
 int ext2_unlink(struct ext2_vol* vol, const char* path) {
     if (vol->dev->readonly) return -EROFS;
     struct ext2_inode inode;
-    int result = resolve_path(vol, path, &inode);
+    int result = resolve_nofollow(vol, path, &inode);
     if (result < 0) return result;
     if ((inode.mode & EXT2_S_IFMT) == EXT2_S_IFDIR) return -EISDIR;
 
@@ -1533,6 +1785,7 @@ int ext2_unlink(struct ext2_vol* vol, const char* path) {
     result = resolve_parent(vol, path, dir_buf, sizeof(dir_buf), &base,
                             &parent);
     if (result < 0) return result;
+    if (!ext2_permitted(&parent, 2)) return -EACCES;
 
     uint32_t removed = 0;
     result = dir_remove(vol, &parent, base, &removed);
@@ -1542,22 +1795,18 @@ int ext2_unlink(struct ext2_vol* vol, const char* path) {
         inode.links--;
         return write_inode(vol, &inode);
     }
-    /* ultima referencia: libera blocos e inode */
-    result = walk_blocks(vol, &inode, 0,
-                         (inode.size + vol->block_size - 1u) / vol->block_size,
-                         true);
+    result = free_data_range(vol, &inode, 0, inode_data_blocks(vol, &inode));
     if (result < 0) return result;
-    inode.links = 0;
-    inode.size = 0;
-    (void)write_inode(vol, &inode);
-    return free_inode(vol, inode.ino);
+    result = prune_indirect(vol, &inode);
+    if (result < 0) return result;
+    return kill_inode(vol, inode.ino);
 }
 
 int ext2_rename(struct ext2_vol* vol, const char* old_path,
                 const char* new_path) {
     if (vol->dev->readonly) return -EROFS;
     struct ext2_inode inode;
-    int result = resolve_path(vol, old_path, &inode);
+    int result = resolve_nofollow(vol, old_path, &inode);
     if (result < 0) return result;
 
     char old_dir[256], new_dir[256];
@@ -1570,6 +1819,9 @@ int ext2_rename(struct ext2_vol* vol, const char* old_path,
                             &new_base, &new_parent);
     if (result < 0) return result;
     if (strlen(new_base) > EXT2_NAME_MAX) return -ENAMETOOLONG;
+    if (!ext2_permitted(&old_parent, 2) ||
+        !ext2_permitted(&new_parent, 2))
+        return -EACCES;
 
     bool is_dir = (inode.mode & EXT2_S_IFMT) == EXT2_S_IFDIR;
     if (is_dir && new_parent.ino == inode.ino) return -EINVAL;
@@ -1579,7 +1831,6 @@ int ext2_rename(struct ext2_vol* vol, const char* old_path,
     result = dir_scan(vol, &new_parent, new_base, 0, &existing);
     if (result > 0) {
         if (existing.ino == inode.ino) {
-            /* mesmo arquivo: renomear in place nao muda nada */
             if (strcmp(old_dir, new_dir) == 0) return 0;
         }
         struct ext2_inode target;
@@ -1594,16 +1845,30 @@ int ext2_rename(struct ext2_vol* vol, const char* old_path,
             if (!empty) return -ENOTEMPTY;
         }
         if (target.links <= 1) {
-            (void)walk_blocks(vol, &target, 0,
-                 (target.size + vol->block_size - 1u) / vol->block_size, true);
-            (void)free_inode(vol, target.ino);
+            (void)free_data_range(vol, &target, 0,
+                                  inode_data_blocks(vol, &target));
+            (void)prune_indirect(vol, &target);
+            (void)kill_inode(vol, target.ino);
         } else {
             target.links--;
             (void)write_inode(vol, &target);
         }
+        /* remove a entrada de diretorio do destino substituido */
+        uint32_t replaced = 0;
+        result = dir_remove(vol, &new_parent, new_base, &replaced);
+        if (result < 0) return result;
+        if (target_dir) {
+            struct ext2_inode fresh_parent;
+            result = read_inode(vol, new_parent.ino, &fresh_parent);
+            if (result == 0) {
+                fresh_parent.links--;
+                (void)write_inode(vol, &fresh_parent);
+            }
+            uint32_t tgroup = (target.ino - 1u) / vol->inodes_per_group;
+            (void)gd_adjust(vol, tgroup, 16, -1);
+        }
     }
 
-    /* insere no destino e remove da origem */
     result = dir_insert(vol, &new_parent, new_base, inode.ino, inode.mode);
     if (result < 0) return result;
 
@@ -1614,10 +1879,15 @@ int ext2_rename(struct ext2_vol* vol, const char* old_path,
     if (is_dir && old_parent.ino != new_parent.ino) {
         result = dir_set_dotdot(vol, &inode, new_parent.ino);
         if (result < 0) return result;
-        old_parent.links--;
-        new_parent.links++;
-        (void)write_inode(vol, &old_parent);
-        (void)write_inode(vol, &new_parent);
+        struct ext2_inode fresh_old, fresh_new;
+        result = read_inode(vol, old_parent.ino, &fresh_old);
+        if (result < 0) return result;
+        fresh_old.links--;
+        (void)write_inode(vol, &fresh_old);
+        result = read_inode(vol, new_parent.ino, &fresh_new);
+        if (result < 0) return result;
+        fresh_new.links++;
+        (void)write_inode(vol, &fresh_new);
     }
     return 0;
 }
@@ -1644,18 +1914,6 @@ int ext2_chown(struct ext2_vol* vol, const char* path, uint16_t uid,
     return write_inode(vol, &inode);
 }
 
-int ext2_permitted(const struct ext2_inode* inode, int want) {
-    if (!inode) return 0;
-    /* Sem processo (kernel/boot): permite. uid 0: bypass. */
-    struct process* current = process_get_current();
-    if (!current || current->uid == 0) return 1;
-    int shift;
-    if (current->uid == inode->uid) shift = 6;
-    else if (current->gid == inode->gid) shift = 3;
-    else shift = 0;
-    return ((inode->mode >> shift) & want) == want;
-}
-
 /* ----------------------------------------------------------------- vnode */
 
 static struct vnode_ops g_ext2_ops;
@@ -1670,10 +1928,6 @@ static ssize_t ev_read(struct vnode* vn, void* buffer, size_t count,
     struct ext2_vnode* ev = ev_of(vn);
     if (!ev) return -EINVAL;
     if (offset < 0) return -EINVAL;
-    if (ev->vn.type == VNODE_DIR) {
-        if (!ext2_permitted(&ev->inode, 4)) return -EACCES;
-        return -EISDIR;
-    }
     if (!ext2_permitted(&ev->inode, 4)) return -EACCES;
     return ext2_read(ev->vol, &ev->inode, (uint64_t)offset, buffer, count);
 }
@@ -1784,23 +2038,9 @@ struct vnode* ext2_vnode_open(struct ext2_vol* vol, const char* path,
             *error = result;
             return NULL;
         }
-    } else if (flags & O_CREAT) {
-        *error = -EEXIST;
-        return NULL;
     }
 
     uint32_t kind = inode.mode & EXT2_S_IFMT;
-    if (kind == EXT2_S_IFLNK) {
-        /* segue o link (uma vez por componente ja e tratado em resolve_path
-         * para caminhos completos; aqui o caminho e o link em si) */
-        char target[256];
-        int length = ext2_readlink(vol, path, target, sizeof(target));
-        if (length < 0) {
-            *error = length;
-            return NULL;
-        }
-        return ext2_vnode_open(vol, target, flags, error);
-    }
     if (kind != EXT2_S_IFREG && kind != EXT2_S_IFDIR) {
         *error = -ENOTSUP;
         return NULL;
