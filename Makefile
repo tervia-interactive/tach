@@ -148,6 +148,28 @@ test-host:
 		src/drivers/video/vga_text.c src/drivers/input/keyboard_ps2.c -o src/build/host/fat32-dir-test
 	@src/build/host/fat32-dir-test
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
+		tests/host/fat32_bug_repro.c src/fs/fat32.c src/fs/vfs.c src/fs/devfs.c src/drivers/block/blk.c src/drivers/block/blk_part.c \
+		src/drivers/block/ramdisk.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
+		src/mm/kheap.c src/mm/slab.c src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c \
+		src/hal/io.c src/hal/console.c src/hal/host_stubs.c src/drivers/char/serial_8250.c \
+		src/drivers/video/vga_text.c src/drivers/input/keyboard_ps2.c \
+		src/proc/fd.c src/proc/process.c src/proc/syscall.c src/proc/scheduler.c src/ipc/kqueue.c src/ipc/port.c \
+		src/proc/signal.c src/proc/wait.c src/proc/pipe.c src/term/tty.c src/term/vterm.c src/term/shell.c \
+		src/sync/mutex.c src/hal/time.c src/kernel/timer.c src/hal/smp.c src/kernel/userptr.c \
+		-o src/build/host/fat32-bug-repro
+	@src/build/host/fat32-bug-repro
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
+		tests/host/fat32_stress_test.c src/fs/fat32.c src/fs/vfs.c src/fs/devfs.c src/drivers/block/blk.c src/drivers/block/blk_part.c \
+		src/drivers/block/ramdisk.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
+		src/mm/kheap.c src/mm/slab.c src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c \
+		src/hal/io.c src/hal/console.c src/hal/host_stubs.c src/drivers/char/serial_8250.c \
+		src/drivers/video/vga_text.c src/drivers/input/keyboard_ps2.c \
+		src/proc/fd.c src/proc/process.c src/proc/syscall.c src/proc/scheduler.c src/ipc/kqueue.c src/ipc/port.c \
+		src/proc/signal.c src/proc/wait.c src/proc/pipe.c src/term/tty.c src/term/vterm.c src/term/shell.c \
+		src/sync/mutex.c src/hal/time.c src/kernel/timer.c src/hal/smp.c src/kernel/userptr.c \
+		-o src/build/host/fat32-stress-test
+	@src/build/host/fat32-stress-test
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
 		tests/host/ext2_test.c src/fs/ext2.c src/fs/vfs.c src/fs/devfs.c src/drivers/block/blk.c src/drivers/block/blk_part.c \
 		src/drivers/block/ramdisk.c src/lib/string.c src/lib/printf.c src/kernel/klog.c \
 		src/mm/kheap.c src/mm/slab.c src/sync/atomic.c src/sync/spinlock.c src/hal/cpu.c src/hal/irq.c \
