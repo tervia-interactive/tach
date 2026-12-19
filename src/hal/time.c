@@ -182,7 +182,21 @@ void hal_timer_sleep(uint64_t milliseconds) {
         hal_timer_interrupt();
 #else
         scheduler_yield();
-        hal_cpu_halt();
+        /* hlt only wakes on a maskable interrupt: inside a syscall IF is
+         * clear, so halting there would hang forever. Yield instead and let
+         * another context (or the idle loop) advance the tick counter. */
+        uintptr_t flags = 0;
+        __asm__ volatile("pushf; pop %0" : "=r"(flags));
+        if (flags & 0x200u) {
+            hal_cpu_halt();
+        } else {
+            /* Inside a syscall interrupts are masked. Re-enable them just
+             * for the halt so the timer tick (and the scheduler) can run,
+             * then restore the caller's state. */
+            hal_cpu_sti();
+            hal_cpu_halt();
+            hal_cpu_cli();
+        }
 #endif
     }
 }
