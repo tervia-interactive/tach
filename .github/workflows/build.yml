@@ -114,6 +114,40 @@ jobs:
           fi
         done
 
+    - name: Driver boot smoke test (AHCI, virtio-blk/net/input)
+      shell: bash
+      run: |
+        if [ "${{ matrix.arch }}" = i686 ]; then
+          qemu=qemu-system-i386
+        else
+          qemu=qemu-system-x86_64
+        fi
+        truncate -s 32M driver-sata.img
+        truncate -s 32M driver-virtio.img
+        timeout 60s "$qemu" \
+          -cdrom src/build/${{ matrix.arch }}/tach.iso \
+          -display none -serial stdio -no-reboot -smp 2 -m 256M < /dev/null \
+          -drive if=none,id=sata0,file=driver-sata.img,format=raw \
+          -device ich9-ahci,id=ahci-test \
+          -device ide-hd,drive=sata0,bus=ahci-test.0 \
+          -drive if=none,id=vblk0,file=driver-virtio.img,format=raw \
+          -device virtio-blk-pci,drive=vblk0 \
+          -netdev user,id=net0 \
+          -device virtio-net-pci,netdev=net0 \
+          -device virtio-keyboard-pci \
+          > drivers.log 2>&1 || true
+        cat drivers.log
+        for marker in \
+          "sda:" \
+          "vda:" \
+          "eth0: virtio-net" \
+          "virtio-input keyboard ready"; do
+          if ! grep -F "$marker" drivers.log; then
+            echo "::error::driver boot marker missing: $marker"
+            exit 1
+          fi
+        done
+
     - name: Shell, fork/exec and pipe smoke test
       shell: bash
       run: |
@@ -155,6 +189,7 @@ jobs:
           boot.log
           boot-*.log
           shell.log
+          drivers.log
         retention-days: 7
         if-no-files-found: ignore
 
