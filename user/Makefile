@@ -29,7 +29,7 @@ FULL_BINS := head tail wc cp mv grep hexdump tee seq basename dirname stat nl re
         sort uniq cut tr tac find du free xargs cat echo \
         mkdir rmdir sync mount umount rm touch cmp ls comm paste ps forktest \
         bootstrapd tachd svc ifconfig ping fbtest tcptest compositor wdemo \
-        nslookup wget
+        nslookup wget play
 ifeq ($(FULL_USERLAND),1)
 BINS := $(FULL_BINS)
 else

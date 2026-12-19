@@ -247,6 +247,13 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
     else
         (void)net_init();
 
+    /* Audio: virtio-sound PCM + mixer exposed as /dev/audio, /dev/mixer. */
+    {
+        extern int virtio_snd_init(void);
+        if (virtio_snd_init() <= 0)
+            klog_info("audio", "no virtio-sound device found");
+    }
+
     /* USB: xHCI controller, then class drivers over the enumerated
      * devices. MSC units register as block devices (partition scan and
      * FAT32 mount above already picked everything by now, so the USB
