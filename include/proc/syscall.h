@@ -57,6 +57,11 @@
 #define SYS_PORT_RECV   213
 #define SYS_PORT_REGISTER 214
 #define SYS_PORT_LOOKUP 215
+#define SYS_SOCKET      220
+#define SYS_BIND        221
+#define SYS_CONNECT     222
+#define SYS_SEND        223
+#define SYS_RECV        224
 
 #define SEEK_SET        0
 #define SEEK_CUR        1

@@ -48,6 +48,31 @@ typedef long off_t;
 #define SYS_PORT_RECV 213
 #define SYS_PORT_REGISTER 214
 #define SYS_PORT_LOOKUP 215
+#define SYS_SOCKET 220
+#define SYS_BIND 221
+#define SYS_CONNECT 222
+#define SYS_SEND 223
+#define SYS_RECV 224
+
+/* Network socket ABI (include/net/net.h). */
+#define AF_INET 2
+#define SOCK_STREAM 1
+#define SOCK_DGRAM 2
+#define IPPROTO_ICMP 1
+#define IPPROTO_TCP 6
+#define IPPROTO_UDP 17
+
+struct net_sockaddr {
+    unsigned short family;
+    unsigned short port;
+    unsigned int address;
+};
+
+int socket(int type, int protocol);
+int bind(int fd, const struct net_sockaddr* address);
+int connect(int fd, const struct net_sockaddr* address);
+int send(int fd, const void* data, size_t length);
+int recv(int fd, void* data, size_t length);
 
 /* Kernel message port ABI (include/kernel/ipc.h). */
 #define IPC_MSG_SIZE_MAX 4096

@@ -12,6 +12,7 @@
 #include <kernel/port.h>
 #include <kernel/signal.h>
 #include <kernel/userptr.h>
+#include <net/net.h>
 #include <drivers/block/blk.h>
 #if TACH_FEATURE_BLOCK
 #include <fs/ext2.h>
@@ -907,6 +908,69 @@ static long sys_port_lookup(uint64_t name_pointer, uint64_t u2, uint64_t u3,
     return port == (port_handle_t)-1 ? -ENOENT : (long)port;
 }
 
+/* Network sockets: socket/bind/connect plus send/recv on the fd. */
+static long sys_socket(uint64_t type, uint64_t protocol, uint64_t u3,
+                       uint64_t u4, uint64_t u5, uint64_t u6) {
+    (void)u3; (void)u4; (void)u5; (void)u6;
+    if (!process_get_current()) return -ESRCH;
+    return net_socket((int)type, (int)protocol);
+}
+
+static long sys_bind(uint64_t fd, uint64_t address, uint64_t length,
+                     uint64_t u4, uint64_t u5, uint64_t u6) {
+    (void)u4; (void)u5; (void)u6;
+    struct process* proc = process_get_current();
+    if (!proc || !address) return -EFAULT;
+    if (length < sizeof(struct net_sockaddr)) return -EINVAL;
+    struct net_sockaddr local;
+    int result = copy_from_caller(proc, &local,
+        (const void*)(uintptr_t)address, sizeof(local));
+    if (result < 0) return result;
+    return net_bind((int)fd, &local);
+}
+
+static long sys_connect(uint64_t fd, uint64_t address, uint64_t length,
+                        uint64_t u4, uint64_t u5, uint64_t u6) {
+    (void)u4; (void)u5; (void)u6;
+    struct process* proc = process_get_current();
+    if (!proc || !address) return -EFAULT;
+    if (length < sizeof(struct net_sockaddr)) return -EINVAL;
+    struct net_sockaddr remote;
+    int result = copy_from_caller(proc, &remote,
+        (const void*)(uintptr_t)address, sizeof(remote));
+    if (result < 0) return result;
+    return net_connect((int)fd, &remote);
+}
+
+static long sys_send(uint64_t fd, uint64_t buffer, uint64_t length,
+                     uint64_t u4, uint64_t u5, uint64_t u6) {
+    (void)u4; (void)u5; (void)u6;
+    struct process* proc = process_get_current();
+    if (!proc) return -ESRCH;
+    if (!buffer && length) return -EFAULT;
+    uint8_t local[512];
+    if (length > sizeof(local)) return -E2BIG;
+    int result = copy_from_caller(proc, local, (const void*)(uintptr_t)buffer,
+                                  (size_t)length);
+    if (result < 0) return result;
+    return net_send((int)fd, local, (size_t)length);
+}
+
+static long sys_recv(uint64_t fd, uint64_t buffer, uint64_t length,
+                     uint64_t u4, uint64_t u5, uint64_t u6) {
+    (void)u4; (void)u5; (void)u6;
+    struct process* proc = process_get_current();
+    if (!proc) return -ESRCH;
+    if (!buffer && length) return -EFAULT;
+    uint8_t local[512];
+    if (length > sizeof(local)) length = sizeof(local);
+    int result = net_recv((int)fd, local, (size_t)length);
+    if (result < 0) return result;
+    int copied = copy_to_caller(proc, (void*)(uintptr_t)buffer, local,
+                                (size_t)result);
+    return copied < 0 ? copied : result;
+}
+
 void syscall_init(void) {
     memset(g_syscalls, 0, sizeof(g_syscalls));
     syscall_register(SYS_EXIT, sys_exit);
@@ -950,6 +1014,11 @@ void syscall_init(void) {
     syscall_register(SYS_PORT_RECV, sys_port_recv);
     syscall_register(SYS_PORT_REGISTER, sys_port_register);
     syscall_register(SYS_PORT_LOOKUP, sys_port_lookup);
+    syscall_register(SYS_SOCKET, sys_socket);
+    syscall_register(SYS_BIND, sys_bind);
+    syscall_register(SYS_CONNECT, sys_connect);
+    syscall_register(SYS_SEND, sys_send);
+    syscall_register(SYS_RECV, sys_recv);
 }
 
 long syscall_dispatch(int num, uint64_t arg1, uint64_t arg2, uint64_t arg3,
@@ -1009,6 +1078,11 @@ const char* syscall_name(int num) {
         case SYS_PORT_RECV: return "port_recv";
         case SYS_PORT_REGISTER: return "port_register";
         case SYS_PORT_LOOKUP: return "port_lookup";
+        case SYS_SOCKET: return "socket";
+        case SYS_BIND: return "bind";
+        case SYS_CONNECT: return "connect";
+        case SYS_SEND: return "send";
+        case SYS_RECV: return "recv";
         default: return NULL;
     }
 }

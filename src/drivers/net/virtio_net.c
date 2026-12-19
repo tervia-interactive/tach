@@ -51,7 +51,7 @@
 #define VIRTIO_NET_HEADER_SIZE 12
 #define RX_BUFFERS 16
 #define RX_BUFFER_SIZE 2048
-#define VIRTIO_SPINS 10000000u
+#define VIRTIO_SPINS 1000000u
 
 struct virtq_desc {
     uint64_t address;
@@ -232,26 +232,35 @@ static void post_rx_buffers(struct virtio_net_device* device) {
     notify_queue(device, queue);
 }
 
-int virtio_net_poll(void) {
+int virtio_net_recv(void* buffer, size_t capacity, size_t* length) {
     struct virtio_net_device* device = &g_device;
     if (!device->present) return 0;
     struct virtqueue* queue = &device->rx;
+    if (queue->used->index == queue->last_used) return 0;
+    uint32_t slot = queue->last_used % queue->size;
+    uint32_t id = queue->used->ring[slot].id;
+    uint32_t received = queue->used->ring[slot].length;
+    queue->last_used++;
+    size_t payload = received > VIRTIO_NET_HEADER_SIZE
+        ? received - VIRTIO_NET_HEADER_SIZE : 0;
+    if (id >= RX_BUFFERS) return -EIO;
+    if (payload > capacity) payload = capacity;
+    if (buffer && payload)
+        memcpy(buffer, device->rx_buffers + id * RX_BUFFER_SIZE +
+               VIRTIO_NET_HEADER_SIZE, payload);
+    if (length) *length = payload;
+    if (received > VIRTIO_NET_HEADER_SIZE) device->received++;
+    queue->available->ring[queue->available->index % queue->size] =
+        (uint16_t)id;
+    __sync_synchronize();
+    queue->available->index++;
+    notify_queue(device, queue);
+    return 1;
+}
+
+int virtio_net_poll(void) {
     int consumed = 0;
-    while (queue->used->index != queue->last_used) {
-        uint32_t slot = queue->last_used % queue->size;
-        uint32_t id = queue->used->ring[slot].id;
-        uint32_t length = queue->used->ring[slot].length;
-        queue->last_used++;
-        if (id < RX_BUFFERS && length > VIRTIO_NET_HEADER_SIZE) {
-            device->received++;
-            consumed++;
-        }
-        queue->available->ring[queue->available->index % queue->size] =
-            (uint16_t)id;
-        __sync_synchronize();
-        queue->available->index++;
-    }
-    if (consumed) notify_queue(device, queue);
+    while (virtio_net_recv(NULL, 0, NULL) == 1) consumed++;
     return consumed;
 }
 
@@ -270,8 +279,10 @@ int virtio_net_send(const void* frame, size_t length) {
     __sync_synchronize();
     queue->available->index++;
     __sync_synchronize();
-    notify_queue(device, queue);
+    /* Read the completion index BEFORE notifying: the device may complete
+     * the request as soon as it sees the doorbell. */
     uint16_t last = queue->used->index;
+    notify_queue(device, queue);
     for (uint32_t spin = 0; spin < VIRTIO_SPINS; spin++) {
         __sync_synchronize();
         if (queue->used->index != last) return 0;

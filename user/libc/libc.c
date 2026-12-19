@@ -104,6 +104,23 @@ int port_register(const char* name, int port) {
 int port_lookup(const char* name) {
     return (int)raw_syscall(SYS_PORT_LOOKUP, (long)name, 0, 0, 0, 0, 0);
 }
+int socket(int type, int protocol) {
+    return (int)raw_syscall(SYS_SOCKET, type, protocol, 0, 0, 0, 0);
+}
+int bind(int fd, const struct net_sockaddr* address) {
+    return (int)raw_syscall(SYS_BIND, fd, (long)address,
+                            (long)sizeof(*address), 0, 0, 0);
+}
+int connect(int fd, const struct net_sockaddr* address) {
+    return (int)raw_syscall(SYS_CONNECT, fd, (long)address,
+                            (long)sizeof(*address), 0, 0, 0);
+}
+int send(int fd, const void* data, size_t length) {
+    return (int)raw_syscall(SYS_SEND, fd, (long)data, (long)length, 0, 0, 0);
+}
+int recv(int fd, void* data, size_t length) {
+    return (int)raw_syscall(SYS_RECV, fd, (long)data, (long)length, 0, 0, 0);
+}
 off_t lseek(int fd, off_t offset, int whence) {
     return (off_t)raw_syscall(SYS_LSEEK, fd, (long)offset, whence, 0, 0, 0);
 }
