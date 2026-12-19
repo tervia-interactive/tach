@@ -4,13 +4,30 @@ include Config.mk
 
 HOST_CC ?= cc
 
-.PHONY: all clean test test-host userland i686 x86_64 arm32 aarch64 riscv32 riscv64 iso
+# Architectures with a real, supported port.
+SUPPORTED_ARCHS := i686 x86_64
+# Skeleton ports: the code exists for future work, but these targets are not
+# supported and may not build or boot. all-archs skips them on purpose.
+SKELETON_ARCHS := arm32 aarch64 riscv32 riscv64
+
+.PHONY: all all-archs clean test test-host userland i686 x86_64 arm32 aarch64 riscv32 riscv64 iso
 
 all: $(ARCH)
 
 i686 x86_64 arm32 aarch64 riscv32 riscv64:
 	@echo "Building tach for $@..."
 	$(MAKE) -C src ARCH=$@ CROSS_COMPILE=$(CROSS_COMPILE)
+
+# Build only the supported architectures. The ARM and RISC-V ports are
+# skeletons, so they are reported as unsupported instead of being built.
+all-archs:
+	@for arch in $(SKELETON_ARCHS); do \
+		echo "Skipping $$arch: skeleton port (unsupported)"; \
+	done
+	@for arch in $(SUPPORTED_ARCHS); do \
+		echo "Building tach for $$arch..."; \
+		$(MAKE) -C src ARCH=$$arch CROSS_COMPILE=$(CROSS_COMPILE) || exit $$?; \
+	done
 
 iso:
 	@echo "Creating bootable ISO for $(ARCH)..."

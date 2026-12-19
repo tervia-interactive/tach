@@ -9,6 +9,7 @@ on:
     types: [ created ]
 
 jobs:
+  # ARM and RISC-V are skeleton ports (unsupported), so CI only builds x86.
   test-host:
     runs-on: ubuntu-22.04
     steps:
@@ -101,68 +102,8 @@ jobs:
         path: src/build/${{ matrix.arch }}/tach.iso
         retention-days: 30
 
-  build-arm:
-    runs-on: ubuntu-22.04
-    strategy:
-      matrix:
-        arch: [ arm32, aarch64 ]
-
-    steps:
-    - uses: actions/checkout@v6
-
-    - name: Install ARM toolchain
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y \
-          gcc-arm-linux-gnueabihf \
-          gcc-aarch64-linux-gnu \
-          binutils-arm-linux-gnueabihf \
-          binutils-aarch64-linux-gnu
-
-    - name: Build ${{ matrix.arch }}
-      run: |
-        if [ "${{ matrix.arch }}" == "arm32" ]; then
-          make ARCH=arm32 CROSS_COMPILE=arm-linux-gnueabihf-
-        else
-          make ARCH=aarch64 CROSS_COMPILE=aarch64-linux-gnu-
-        fi
-
-    - name: Upload binary
-      uses: actions/upload-artifact@v6
-      with:
-        name: tach-${{ matrix.arch }}-kernel
-        path: src/build/${{ matrix.arch }}/tach.bin
-        retention-days: 30
-
-  build-riscv:
-    runs-on: ubuntu-22.04
-    strategy:
-      matrix:
-        arch: [ riscv32, riscv64 ]
-
-    steps:
-    - uses: actions/checkout@v6
-
-    - name: Install RISC-V toolchain
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y \
-          gcc-riscv64-linux-gnu \
-          binutils-riscv64-linux-gnu
-
-    - name: Build ${{ matrix.arch }}
-      run: |
-        make ARCH=${{ matrix.arch }} CROSS_COMPILE=riscv64-linux-gnu-
-
-    - name: Upload binary
-      uses: actions/upload-artifact@v6
-      with:
-        name: tach-${{ matrix.arch }}-kernel
-        path: src/build/${{ matrix.arch }}/tach.bin
-        retention-days: 30
-
   release:
-    needs: [build-x86, build-arm]
+    needs: [build-x86]
     runs-on: ubuntu-22.04
     if: github.event_name == 'release'
 

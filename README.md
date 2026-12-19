@@ -21,12 +21,17 @@ tach is no longer aiming to be "minimal". The core stays small and well tested, 
 
 | Architecture | Status | Boot Method |
 |-------------|--------|-------------|
-| i686 (32-bit x86) | ✅ Working | Multiboot (GRUB) + ISO |
-| x86_64 (64-bit x86) | ✅ Working | Multiboot (GRUB) + ISO |
-| arm32 (32-bit ARM) | 🚧 In Progress | Device Tree |
-| aarch64 (64-bit ARM) | 🚧 In Progress | Device Tree |
-| riscv32 (32-bit RISC-V) | 🚧 In Progress | SBI |
-| riscv64 (64-bit RISC-V) | 🚧 In Progress | SBI |
+| i686 (32-bit x86) | ✅ Supported | Multiboot (GRUB) + ISO |
+| x86_64 (64-bit x86) | ✅ Supported | Multiboot (GRUB) + ISO |
+| arm32 (32-bit ARM) | 🧩 Skeleton (unsupported) | Device Tree |
+| aarch64 (64-bit ARM) | 🧩 Skeleton (unsupported) | Device Tree |
+| riscv32 (32-bit RISC-V) | 🧩 Skeleton (unsupported) | SBI |
+| riscv64 (64-bit RISC-V) | 🧩 Skeleton (unsupported) | SBI |
+
+The project currently focuses on x86 (i686 and x86_64). The ARM and RISC-V
+ports are skeletons kept for future work: they are **not supported**, may not
+build or boot, and issues about them are out of scope for now. `make all-archs`
+builds only the supported architectures.
 
 ## Building
 
@@ -43,7 +48,7 @@ sudo apt-get install -y \
     gcc make
 
 # Cross-compilers (see OSDev wiki for installation)
-# i686-elf-gcc, x86_64-elf-gcc, arm-none-eabi-gcc, etc.
+# i686-elf-gcc, x86_64-elf-gcc, etc.
 ```
 
 ### Build Commands
@@ -52,13 +57,18 @@ sudo apt-get install -y \
 # Build for default architecture (x86_64)
 make
 
-# Build for specific architecture
+# Build for specific architecture (only i686 and x86_64 are supported)
 make ARCH=i686
 make ARCH=x86_64
+
+# Skeleton ports (unsupported, may not build or boot)
 make ARCH=arm32
 make ARCH=aarch64
 make ARCH=riscv32
 make ARCH=riscv64
+
+# Build every supported architecture (skeleton ports are skipped)
+make all-archs
 
 # Clean build
 make clean
@@ -90,6 +100,7 @@ qemu-system-x86_64 -cdrom src/build/x86_64/tach.iso
 qemu-system-i386 -kernel src/build/i686/tach.bin
 qemu-system-x86_64 -kernel src/build/x86_64/tach.bin
 
+# ARM and RISC-V below are skeleton ports (unsupported, may not boot)
 # ARM
 qemu-system-arm -M virt -cpu cortex-a9 -kernel src/build/arm32/tach.bin -nographic
 
@@ -274,7 +285,7 @@ but their EL0/U-mode syscall entry is still future architecture work.
 ## CI/CD
 
 GitHub Actions automatically:
-- Builds for all supported architectures on every push
+- Builds the supported architectures (i686 and x86_64) on every push
 - Creates bootable ISOs for x86/x86_64
 - Uploads artifacts for download
 - Creates releases on version tags
