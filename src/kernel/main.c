@@ -201,7 +201,7 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
     if (ata_disks <= 0)
         klog_info("ata", "no ATA disks found on the legacy IDE channels");
     if (ahci_init() <= 0)
-        klog_info("ahci", "AHCI/SATA driver is not implemented yet; SATA disks are not visible (use an IDE controller)");
+        klog_info("ahci", "no SATA disks found on the AHCI controller");
 
     /* Automount: primeiro dispositivo de bloco (particao ou disco inteiro)
      * com FAT32 vai para /mnt. Sem disco nao e erro. */
