@@ -215,6 +215,59 @@ static long sys_fork(uint64_t unused1, uint64_t unused2, uint64_t unused3,
     return child ? (long)child->pid : -ENOMEM;
 }
 
+static uint16_t image_u16(const uint8_t* data) {
+    return (uint16_t)(data[0] | ((uint16_t)data[1] << 8));
+}
+
+static uint32_t image_u32(const uint8_t* data) {
+    return (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
+           ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+}
+
+/* Dump just enough of a rejected ELF to see which field/segment the loader
+ * disliked (truncated file, wrong machine, bogus offset/size...). */
+static void log_elf_image(const void* image, size_t size) {
+    const uint8_t* data = (const uint8_t*)image;
+    if (!data) return;
+    klog_warn("exec", "elf: size=%u ident=%x %x %x %x class=%u data=%u ver=%u",
+              (unsigned)size,
+              size > 0 ? data[0] : 0, size > 1 ? data[1] : 0,
+              size > 2 ? data[2] : 0, size > 3 ? data[3] : 0,
+              size > 4 ? data[4] : 0, size > 5 ? data[5] : 0,
+              size > 6 ? data[6] : 0);
+    if (size < 52) return;
+    bool is64 = data[4] == 2;
+    uint32_t phoff = is64 ? image_u32(data + 32) : image_u32(data + 28);
+    uint32_t phentsize = image_u16(data + (is64 ? 54 : 42));
+    uint32_t phnum = image_u16(data + (is64 ? 56 : 44));
+    klog_warn("exec", "elf: type=%u machine=%u version=%u phoff=%x phentsize=%u phnum=%u",
+              (unsigned)image_u16(data + 16), (unsigned)image_u16(data + 18),
+              (unsigned)image_u32(data + 20), (unsigned)phoff,
+              (unsigned)phentsize, (unsigned)phnum);
+    for (uint32_t i = 0; i < phnum && i < 8; i++) {
+        uint32_t offset = phoff + i * phentsize;
+        if (offset + (is64 ? 56u : 32u) > size) break;
+        const uint8_t* header = data + offset;
+        uint32_t type, file_offset, vaddr, filesz, memsz;
+        if (is64) {
+            type = image_u32(header);
+            file_offset = image_u32(header + 8);
+            vaddr = image_u32(header + 16);
+            filesz = image_u32(header + 32);
+            memsz = image_u32(header + 40);
+        } else {
+            type = image_u32(header);
+            file_offset = image_u32(header + 4);
+            vaddr = image_u32(header + 8);
+            filesz = image_u32(header + 16);
+            memsz = image_u32(header + 20);
+        }
+        klog_warn("exec", "elf: ph%u type=%u off=%x vaddr=%x filesz=%x memsz=%x",
+                  (unsigned)i, (unsigned)type, (unsigned)file_offset,
+                  (unsigned)vaddr, (unsigned)filesz, (unsigned)memsz);
+    }
+}
+
 static long sys_execve(uint64_t path, uint64_t argv, uint64_t envp,
                        uint64_t unused4, uint64_t unused5, uint64_t unused6) {
     (void)envp; (void)unused4; (void)unused5; (void)unused6;
@@ -251,8 +304,10 @@ static long sys_execve(uint64_t path, uint64_t argv, uint64_t envp,
     }
     int exec_result = process_exec_image_args(process, image, size,
                                               local_path, arguments, argc);
-    if (exec_result < 0)
+    if (exec_result < 0) {
         klog_warn("exec", "execve %s failed: %d", local_path, exec_result);
+        log_elf_image(image, size);
+    }
     return exec_result;
 }
 
