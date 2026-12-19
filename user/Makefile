@@ -28,7 +28,7 @@ FULL_USERLAND ?= 1
 FULL_BINS := head tail wc cp mv grep hexdump tee seq basename dirname stat nl rev \
         sort uniq cut tr tac find du free xargs cat echo \
         mkdir rmdir sync mount umount rm touch cmp ls comm paste ps forktest \
-        bootstrapd tachd svc
+        bootstrapd tachd svc ifconfig ping fbtest tcptest compositor wdemo
 ifeq ($(FULL_USERLAND),1)
 BINS := $(FULL_BINS)
 else
