@@ -21,6 +21,30 @@
 
 static syscall_handler_t g_syscalls[SYSCALL_TABLE_SIZE];
 
+/* Weak fallbacks for host tests that link syscall.c without the network
+ * stack; the kernel's net.c provides the strong definitions. */
+__attribute__((weak)) int net_socket(int type, int protocol) {
+    (void)type; (void)protocol;
+    return -ENOTSUP;
+}
+__attribute__((weak)) int net_bind(int fd, const struct net_sockaddr* address) {
+    (void)fd; (void)address;
+    return -ENOTSUP;
+}
+__attribute__((weak)) int net_connect(int fd,
+                                     const struct net_sockaddr* address) {
+    (void)fd; (void)address;
+    return -ENOTSUP;
+}
+__attribute__((weak)) int net_send(int fd, const void* data, size_t length) {
+    (void)fd; (void)data; (void)length;
+    return -ENOTSUP;
+}
+__attribute__((weak)) int net_recv(int fd, void* data, size_t length) {
+    (void)fd; (void)data; (void)length;
+    return -ENOTSUP;
+}
+
 static int copy_from_caller(struct process* process, void* destination,
                             const void* source, size_t size) {
     if (!process || !destination || (!source && size)) return -EFAULT;
