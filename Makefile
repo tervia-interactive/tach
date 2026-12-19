@@ -203,6 +203,10 @@ test-host:
 		src/drivers/char/serial_8250.c src/drivers/video/vga_text.c \
 		src/drivers/input/keyboard_ps2.c -o src/build/host/port-test
 	@src/build/host/port-test
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
+		tests/host/pci_test.c src/hw/pci.c src/lib/string.c \
+		-o src/build/host/pci-test
+	@src/build/host/pci-test
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -Iuser/include \
 		-include tests/host/userlibc_rename.h -c user/libc/ext.c -o src/build/host/userlibc-ext.o
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin -Iuser/include -Itests/host \
