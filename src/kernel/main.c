@@ -40,6 +40,7 @@
 #include <drivers/block/ahci.h>
 #include <drivers/block/ata.h>
 #include <drivers/block/blk.h>
+#include <drivers/block/virtio_blk.h>
 #include <drivers/char/rtc.h>
 #include <drivers/video/fb.h>
 #include <term/tty.h>
@@ -208,6 +209,8 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
         klog_info("ata", "no ATA disks found on the legacy IDE channels");
     if (ahci_init() <= 0)
         klog_info("ahci", "no SATA disks found on the AHCI controller");
+    if (virtio_blk_init() <= 0)
+        klog_info("virtio", "no virtio-blk disks found");
 
     /* Automount: primeiro dispositivo de bloco (particao ou disco inteiro)
      * com FAT32 vai para /mnt. Sem disco nao e erro. */
