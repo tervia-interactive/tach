@@ -26,8 +26,10 @@ int main(void) {
         }
         if (child == 0) {
             char* argv[] = {(char*)"sh", (char*)0};
-            execve("/bin/sh", argv, (char* const*)0);
-            puts_fd(2, "init: cannot execute /bin/sh\n");
+            /* -ENOENT = missing from the initrd, -ENOEXEC = ELF rejected,
+             * -ENOMEM = out of memory in the loader. */
+            int error = execve("/bin/sh", argv, (char* const*)0);
+            printf("init: cannot execute /bin/sh (%d)\n", error);
             _exit(127);
         }
         int status = 0;

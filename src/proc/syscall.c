@@ -1,4 +1,5 @@
 #include <kernel/errno.h>
+#include <kernel/klog.h>
 #include <kernel/string.h>
 #include <proc/syscall.h>
 #include <proc/process.h>
@@ -248,8 +249,11 @@ static long sys_execve(uint64_t path, uint64_t argv, uint64_t envp,
         }
         if (argc == 16) return -E2BIG;
     }
-    return process_exec_image_args(process, image, size, local_path,
-                                   arguments, argc);
+    int exec_result = process_exec_image_args(process, image, size,
+                                              local_path, arguments, argc);
+    if (exec_result < 0)
+        klog_warn("exec", "execve %s failed: %d", local_path, exec_result);
+    return exec_result;
 }
 
 static long sys_waitpid(uint64_t pid, uint64_t status, uint64_t options,
