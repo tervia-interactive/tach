@@ -44,6 +44,7 @@
 #include <drivers/char/rtc.h>
 #include <drivers/video/fb.h>
 #include <drivers/input/virtio_input.h>
+#include <drivers/net/virtio_net.h>
 #include <term/tty.h>
 #include <term/vterm.h>
 #include <term/shell.h>
@@ -238,6 +239,8 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
     }
     if (virtio_input_init() <= 0)
         klog_info("virtio", "no virtio-input device");
+    if (virtio_net_init() <= 0)
+        klog_info("virtio", "no virtio-net device");
 
     klog_info("rtc", "cmos: registering real-time clock");
     rtc_cmos_init();
