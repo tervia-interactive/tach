@@ -16,6 +16,7 @@ int main(void) {
     puts_fd(1, "tach init: PID 1 online\n");
     start_service("/bin/bootstrapd", "bootstrapd");
     start_service("/bin/tachd", "tachd");
+    start_service("/bin/compositor", "compositor");
     for (;;) {
         /* Reap service children that exited, without blocking. */
         while (waitpid(-1, 0, WNOHANG) > 0) {}
