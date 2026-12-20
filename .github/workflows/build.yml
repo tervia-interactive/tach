@@ -37,6 +37,8 @@ jobs:
           grub-pc-bin \
           grub-common \
           mtools \
+          dosfstools \
+          e2fsprogs \
           qemu-system-x86
 
     - name: Build ${{ matrix.arch }}
@@ -100,6 +102,10 @@ jobs:
             -display none -serial stdio -no-reboot -smp "$1" -m "$2" \
             > boot-$1-$2.log 2>&1 || true
           cat boot-$1-$2.log
+          if ! grep -F "scheduler: $1 CPU(s)" boot-$1-$2.log; then
+            echo "::error::boot matrix ($1 CPU, $2): scheduler did not report $1 CPUs"
+            exit 1
+          fi
           if ! grep -F "PID 1 executing /sbin/init in userspace" boot-$1-$2.log; then
             echo "::error::boot matrix ($1 CPU, $2) never reached PID 1"
             exit 1
@@ -199,6 +205,136 @@ jobs:
           fi
         done
 
+    - name: Driver boot smoke test (USB xHCI, virtio-sound, FAT32/ext2/tachfs disks, 4 CPUs)
+      shell: bash
+      run: |
+        if [ "${{ matrix.arch }}" = i686 ]; then
+          qemu=qemu-system-i386
+        else
+          qemu=qemu-system-x86_64
+        fi
+        # Tres volumes reais para o automount reconhecer: um stick FAT32
+        # pendurado no xHCI (USB MSC), um disco ext2 (mke2fs) e um disco
+        # tachfs (mkfs do tachfs-tools). Som por virtio-sound-pci. SMP 4
+        # exercita a inicializacao dos drivers com a MT do scheduler.
+        truncate -s 64M driver-usb.img
+        truncate -s 64M driver-ext2.img
+        truncate -s 16M driver-tachfs.img
+        mkfs.vfat -n TACHUSB driver-usb.img
+        mke2fs -q -t ext2 -F -L TACHEXT2 driver-ext2.img
+        cc -std=gnu11 -Wall -Wextra -Werror -fno-builtin -DTACH_HOST_TEST -Iinclude \
+          tests/host/tachfs_tools.c src/fs/tachfs.c src/lib/string.c \
+          -Wno-unused-function -o tachfs-tools
+        ./tachfs-tools mkfs driver-tachfs.img 4096
+        timeout 90s "$qemu" \
+          -cdrom src/build/${{ matrix.arch }}/tach.iso \
+          -display none -serial stdio -no-reboot -smp 4 -m 256M < /dev/null \
+          -drive if=none,id=usbstick,file=driver-usb.img,format=raw \
+          -device qemu-xhci,id=xhci0 \
+          -device usb-storage,bus=xhci0.0,drive=usbstick \
+          -drive if=none,id=ext2disk,file=driver-ext2.img,format=raw \
+          -device virtio-blk-pci,drive=ext2disk \
+          -drive if=none,id=tachfsdisk,file=driver-tachfs.img,format=raw \
+          -device virtio-blk-pci,drive=tachfsdisk \
+          -device virtio-sound-pci \
+          > drivers.log 2>&1 || true
+        cat drivers.log
+        missing=0
+        for marker in \
+          "scheduler: 4 CPU(s)" \
+          "xhci: controller running" \
+          "xhci: enumeration complete" \
+          "audio: virtio-sound" \
+          "fat32: us" \
+          "ext2: vda mounted on /mnt2" \
+          "tachfs: vdb mounted on /mnt3" ; do
+          if ! grep -F "$marker" drivers.log; then
+            echo "::error::driver boot marker missing: $marker"
+            missing=1
+          fi
+        done
+        exit $missing
+
+    - name: Dynamic linker and security e2e (dyntest, login, su, sudo)
+      shell: bash
+      run: |
+        if [ "${{ matrix.arch }}" = i686 ]; then
+          qemu=qemu-system-i386
+        else
+          qemu=qemu-system-x86_64
+        fi
+        # Cenario completo do ring 3:
+        #   dyntest  -> dlopen/dlsym na libc.so real do initrd (/lib)
+        #   login    -> autenticacao /etc/passwd + setuid (root -> shell)
+        #   su guest -> troca de identidade sem senha (chamador e' root)
+        #   sudo     -> binario setuid-root: senha do root + elevacao
+        # A serial tem FIFO curto: um comando por vez, com pausas.
+        (
+          sleep 12
+          printf 'dyntest\n'; sleep 6
+          printf 'id\n'; sleep 4
+          printf 'login\n'; sleep 4
+          printf 'root\n'; sleep 4
+          printf 'tach\n'; sleep 6
+          printf 'su guest\n'; sleep 6
+          printf 'id\n'; sleep 4
+          printf 'sudo cat /etc/passwd\n'; sleep 4
+          printf 'tach\n'; sleep 8
+        ) | timeout 120s "$qemu" \
+            -cdrom src/build/${{ matrix.arch }}/tach.iso \
+            -display none -serial stdio -no-reboot -smp 2 -m 256M \
+            > security.log 2>&1 || true
+        cat security.log
+        missing=0
+        for marker in \
+          "dyntest: libc.so loaded, symbols resolved and working" \
+          "dyntest: reload after dlclose ok" \
+          "welcome, root" \
+          "uid=2" \
+          "root:}mrz:0:0:" ; do
+          if ! grep -F "$marker" security.log; then
+            echo "::error::security/dynlink e2e marker missing: $marker"
+            missing=1
+          fi
+        done
+        exit $missing
+
+    - name: Network e2e (wget over virtio-net + slirp)
+      shell: bash
+      run: |
+        if [ "${{ matrix.arch }}" = i686 ]; then
+          qemu=qemu-system-i386
+        else
+          qemu=qemu-system-x86_64
+        fi
+        # Servidor HTTP no runner; o guest pega por 10.0.2.2 (gateway do
+        # slirp). O DHCP do kernel configura a eth0 no boot.
+        echo "ci-wget-ok" > wget-ci.txt
+        python3 -m http.server 8080 --bind 127.0.0.1 >/dev/null 2>&1 &
+        httpd_pid=$!
+        sleep 1
+        (
+          sleep 12
+          printf 'wget 10.0.2.2 8080 /wget-ci.txt\n'; sleep 10
+        ) | timeout 90s "$qemu" \
+            -cdrom src/build/${{ matrix.arch }}/tach.iso \
+            -display none -serial stdio -no-reboot -smp 2 -m 256M \
+            -netdev user,id=net0 \
+            -device virtio-net-pci,netdev=net0 \
+            > wget.log 2>&1 || true
+        kill $httpd_pid 2>/dev/null || true
+        cat wget.log
+        missing=0
+        for marker in \
+          "eth0: 10.0.2.15" \
+          "ci-wget-ok" ; do
+          if ! grep -F "$marker" wget.log; then
+            echo "::error::network e2e marker missing: $marker"
+            missing=1
+          fi
+        done
+        exit $missing
+
     - name: Upload QEMU logs on failure
       if: failure()
       uses: actions/upload-artifact@v6
@@ -210,6 +346,9 @@ jobs:
           shell.log
           ahci.log
           virtio.log
+          drivers.log
+          security.log
+          wget.log
         retention-days: 7
         if-no-files-found: ignore
 
@@ -227,8 +366,77 @@ jobs:
         path: src/build/${{ matrix.arch }}/tach.iso
         retention-days: 30
 
+  # Perfil desktop: pede framebuffer ao bootloader (tag multiboot + gfxmode
+  # no grub.cfg) e sobe o compositor sobre o /dev/fb0. Job separado porque o
+  # build e' outro (PROFILE=desktop muda CFLAGS e o grub.cfg).
+  desktop-e2e:
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        arch: [ i686, x86_64 ]
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Install x86 toolchain and dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          gcc-multilib \
+          g++-multilib \
+          binutils \
+          xorriso \
+          grub-pc-bin \
+          grub-common \
+          mtools \
+          qemu-system-x86
+
+    - name: Build desktop profile and create ISO
+      run: make iso ARCH=${{ matrix.arch }} CROSS_COMPILE= PROFILE=desktop
+
+    - name: Compositor e2e (framebuffer via GRUB gfxmode)
+      shell: bash
+      run: |
+        if [ "${{ matrix.arch }}" = i686 ]; then
+          qemu=qemu-system-i386
+        else
+          qemu=qemu-system-x86_64
+        fi
+        # O perfil desktop pede um framebuffer linear 1024x768x32 ao GRUB
+        # (header multiboot); o driver vga/fb expoe /dev/fb0 e o compositor
+        # registra o servico de janelas. O compositor roda em loop infinito:
+        # o marker "compositor: ready" e' o criterio, o timeout encerra.
+        (
+          sleep 15
+          printf 'compositor\n'; sleep 10
+        ) | timeout 90s "$qemu" \
+            -cdrom src/build/${{ matrix.arch }}/tach.iso \
+            -display none -serial stdio -no-reboot -smp 2 -m 256M \
+            > compositor.log 2>&1 || true
+        cat compositor.log
+        missing=0
+        for marker in \
+          "fb: linear framebuffer" \
+          "compositor: ready" ; do
+          if ! grep -F "$marker" compositor.log; then
+            echo "::error::compositor e2e marker missing: $marker"
+            missing=1
+          fi
+        done
+        exit $missing
+
+    - name: Upload QEMU logs on failure
+      if: failure()
+      uses: actions/upload-artifact@v6
+      with:
+        name: tach-desktop-${{ matrix.arch }}-qemu-logs
+        path: |
+          compositor.log
+        retention-days: 7
+        if-no-files-found: ignore
+
   release:
-    needs: [build-x86]
+    needs: [build-x86, desktop-e2e]
     runs-on: ubuntu-22.04
     if: github.event_name == 'release'
 
