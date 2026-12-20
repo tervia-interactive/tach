@@ -37,6 +37,9 @@
 #include <fs/procfs.h>
 #include <fs/initrd.h>
 #include <fs/fat32.h>
+#include <fs/ext2.h>
+#include <fs/tachfs.h>
+#include <mm/mprotect.h>
 #include <drivers/block/ahci.h>
 #include <drivers/block/ata.h>
 #include <drivers/block/blk.h>
@@ -124,6 +127,9 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
     klog_info("mm", "vmm: initializing kernel address space");
     vmm_init();
     klog_info("mm", "vmm: kernel page tables ready");
+    /* Registra a politica W^X no log (aplicacao e' estrutural: ver
+     * mm/mprotect.c e o tradutor de flags da arquitetura). */
+    mprotect_enforce_wx();
     kheap_init(NULL, 0);
     slab_init();
     klog_info("mm", "kheap: kmalloc/kfree interface online");
@@ -218,17 +224,32 @@ void kernel_main(uint32_t boot_magic, uintptr_t boot_info) {
         klog_info("virtio", "no virtio-blk disks found");
 
     /* Automount: primeiro dispositivo de bloco (particao ou disco inteiro)
-     * com FAT32 vai para /mnt. Sem disco nao e erro. */
+     * com FAT32 vai para /mnt; o primeiro ext2 vai para /mnt2 e o primeiro
+     * tachfs para /mnt3 (procura por tipo: montar um FS num volume de outro
+     * tipo so' falha a validacao do superbloco e segue em frente).
+     * Sem disco nao e erro. */
     {
-        bool mounted = false;
-        for (size_t i = 0; i < blk_count() && !mounted; i++) {
+        bool fat_mounted = false, ext2_mounted = false, tachfs_mounted = false;
+        for (size_t i = 0; i < blk_count(); i++) {
             struct blkdev* d = blk_get(i);
-            if (d && fat32_vfs_mount(d, "/mnt") == 0) {
+            if (!d) continue;
+            if (!fat_mounted && fat32_vfs_mount(d, "/mnt") == 0) {
                 klog_info("fs", "fat32: %s mounted on /mnt", d->name);
-                mounted = true;
+                fat_mounted = true;
+                continue;
+            }
+            if (!ext2_mounted && ext2_vfs_mount(d, "/mnt2") == 0) {
+                klog_info("fs", "ext2: %s mounted on /mnt2", d->name);
+                ext2_mounted = true;
+                continue;
+            }
+            if (!tachfs_mounted && tachfs_vfs_mount(d, "/mnt3") == 0) {
+                klog_info("fs", "tachfs: %s mounted on /mnt3", d->name);
+                tachfs_mounted = true;
             }
         }
-        if (!mounted) klog_info("fs", "no FAT32 volume found, /mnt not mounted");
+        if (!fat_mounted)
+            klog_info("fs", "no FAT32 volume found, /mnt not mounted");
     }
 #else
     klog_info("blk", "core profile: block devices and on-disk filesystems disabled");
