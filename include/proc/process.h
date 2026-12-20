@@ -41,8 +41,10 @@ struct process {
     void* entry_point;
     struct vmm_context* mm;
     struct fd_table* fds;
-    uid_t uid;
+    uid_t uid;                /* real uid (quem roda — 'id', sudo checa) */
     gid_t gid;
+    uid_t euid;               /* effective uid (permissoes; bit setuid) */
+    gid_t egid;
     int exit_code;
     size_t refcount;
     void* entry_arg;
@@ -67,12 +69,13 @@ struct process {
     char cwd[MAX_CWD]; /* diretorio de trabalho: absoluto e normalizado */
     /* Intrusive links owned by the process table / wait queues. */
     struct process* next;      /* next live process in the process table */
-    struct process* wait_next; /* next waiter in a semaphore queue */
+    struct process* wait_next; /* waiter in a semaphore queue */
     bool wait_granted;         /* a semaphore permit was handed to us */
     bool destroy_pending;      /* reaped while still on a CPU; freed on switch */
     int nice;                  /* -20 (highest) .. 19 (lowest) */
     uint64_t last_run_tick;    /* scheduler aging */
     void* dyn_libs;            /* struct dyn_lib table (loader_dyn.c) */
+    uintptr_t aslr_bias;       /* per-exec ASLR offset (elf_loader + loader_dyn) */
 };
 
 void process_init(void);

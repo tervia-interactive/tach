@@ -26,6 +26,11 @@
 #define TACH_S_ISDIR(mode) (((mode) & TACH_S_IFMT) == TACH_S_IFDIR)
 #define TACH_S_ISCHR(mode) (((mode) & TACH_S_IFMT) == TACH_S_IFCHR)
 
+/* Bits especiais: setuid/setgid no execve (a base do su/sudo — ver
+ * sys_execve). Mesmos valores POSIX. */
+#define TACH_S_ISUID 04000u
+#define TACH_S_ISGID 02000u
+
 struct tach_stat {
     uint32_t st_ino;      /* numero sintetico, estavel enquanto o vnode existir */
     uint32_t st_mode;     /* tipo (TACH_S_IF*) | permissoes */

@@ -24,6 +24,10 @@ struct vmm_context {
     uintptr_t next_free;
 };
 
+/* Base do allocator de paginas do VMM (vmm.c); exportada porque o
+ * reclaim do swap varre paginas a partir daqui. */
+uintptr_t vmm_dynamic_base(void);
+
 void vmm_init(void);
 struct vmm_context* vmm_create_context(void);
 struct vmm_context* vmm_clone_context(struct vmm_context* source);

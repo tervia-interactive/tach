@@ -81,8 +81,17 @@ int initrd_parse(void* address, size_t archive_size) {
             }
 #endif
             /* Copy: the VFS keeps these files for the whole boot, so it must
-             * not depend on bootloader-provided memory staying untouched. */
-            int result = vfs_register_memfile_copy(path, cursor + 512, size);
+             * not depend on bootloader-provided memory staying untouched.
+             * The header's mode/uid/gid ride along: stat reports them and
+             * execve honors the setuid bit (su/sudo depend on it). */
+            uint32_t mode = (uint32_t)parse_octal(header->mode,
+                                                  sizeof(header->mode));
+            uint32_t uid = (uint32_t)parse_octal(header->uid,
+                                                 sizeof(header->uid));
+            uint32_t gid = (uint32_t)parse_octal(header->gid,
+                                                 sizeof(header->gid));
+            int result = vfs_register_memfile_meta(path, cursor + 512, size,
+                                                   uid, gid, mode);
             if (result < 0) return result;
             imported++;
         }

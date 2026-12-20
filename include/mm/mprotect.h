@@ -17,5 +17,8 @@ struct vmm_context;
 
 int mprotect(void* addr, size_t len, int prot);
 int enforce_wx_policy(struct vmm_context* ctx, void* addr, uint32_t flags);
+/* Registra a politica W^X no boot (a aplicacao e' estrutural: ver
+ * mm/mprotect.c — NX por PTE em x86_64, limitacao documentada no i686). */
+void mprotect_enforce_wx(void);
 
 #endif /* _MM_MPROTECT_H */
