@@ -138,6 +138,7 @@ struct usb_device* usb_device_at(size_t index);
 /* HID boot protocol (keyboard/mouse). */
 int hid_keyboard_init(struct usb_device* dev);
 int hid_keyboard_poll(uint8_t* keys, uint8_t* modifiers);
+int hid_keyboard_read(char* out, size_t count);
 int hid_mouse_init(struct usb_device* dev);
 int hid_mouse_poll(int8_t* dx, int8_t* dy, uint8_t* buttons);
 

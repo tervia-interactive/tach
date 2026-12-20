@@ -1,4 +1,5 @@
 #include <kernel/types.h>
+#include <kernel/errno.h>
 /*
  * HAL Console Dispatcher
  * Copyright 2026 Tervia Interactive™
@@ -13,6 +14,11 @@ __attribute__((weak)) bool fb_console_available(void) { return false; }
 __attribute__((weak)) void fb_console_putchar(char c) { (void)c; }
 __attribute__((weak)) void fb_console_clear(void) { }
 __attribute__((weak)) void virtio_input_poll(void) { }
+/* Weak so host tests and builds without the USB stack still link. */
+__attribute__((weak)) void xhci_event_poll(void) { }
+__attribute__((weak)) int hid_keyboard_read(char* out, size_t count) {
+    (void)out; (void)count; return -ENODEV;
+}
 
 #if (defined(__i386__) || defined(__x86_64__)) && !defined(TACH_HOST_TEST)
 #include <drivers/char/serial.h>
@@ -58,6 +64,21 @@ void hal_console_clear(void) {
 
 int hal_console_input_available(void) {
     virtio_input_poll();
+    /* USB HID: drain xHCI events and move any pressed keys into the
+     * shared inject queue, so a USB keyboard feeds the same TTY path
+     * as PS/2 and virtio-input. Mouse deltas/buttons are consumed by
+     * the input stack via hid_mouse_poll (fb compositor). */
+    {
+        extern void xhci_event_poll(void);
+        extern int hid_keyboard_read(char* out, size_t count);
+        xhci_event_poll();
+        char typed[6];
+        int n = hid_keyboard_read(typed, sizeof(typed));
+        if (n > 0) {
+            extern void keyboard_inject(char c);
+            for (int i = 0; i < n; i++) keyboard_inject(typed[i]);
+        }
+    }
     return serial_available() || keyboard_available();
 }
 
