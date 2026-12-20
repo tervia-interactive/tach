@@ -337,6 +337,22 @@ static long sys_execve(uint64_t path, uint64_t argv, uint64_t envp,
     if (exec_result < 0) {
         klog_warn("exec", "execve %s failed: %d", local_path, exec_result);
         log_elf_image(image, size);
+        return exec_result;
+    }
+    /* setuid/setgid do arquivo (modo do initrd/tar): o classico mecanismo
+     * Unix de elevacao — /bin/su e /bin/sudo sao 4755 (root). O bit muda
+     * o uid EFETIVO (permissoes); o uid real continua sendo o do chamador,
+     * e' o que faz o sudo/su dele mesmo cobrar a senha (getuid). */
+    {
+        struct tach_stat st;
+        if (vfs_stat(local_path, &st) == 0) {
+            if ((st.st_mode & TACH_S_ISUID) &&
+                (uid_t)st.st_uid != process->euid)
+                process->euid = (uid_t)st.st_uid;
+            if ((st.st_mode & TACH_S_ISGID) &&
+                (gid_t)st.st_gid != process->egid)
+                process->egid = (gid_t)st.st_gid;
+        }
     }
     return exec_result;
 }
@@ -534,6 +550,28 @@ static long sys_getuid(uint64_t unused1, uint64_t unused2, uint64_t unused3,
     (void)unused4; (void)unused5; (void)unused6;
     struct process* proc = process_get_current();
     return proc ? (long)proc->uid : -ESRCH;
+}
+
+static long sys_setuid(uint64_t uid, uint64_t unused2, uint64_t unused3,
+                       uint64_t unused4, uint64_t unused5, uint64_t unused6) {
+    (void)unused2; (void)unused3;
+    (void)unused4; (void)unused5; (void)unused6;
+    struct process* proc = process_get_current();
+    if (!proc) return -ESRCH;
+    /* Regra euid-aware (espelha security_setuid em proc/security.c —
+     * manter as duas juntas): um binario setuid-root (su/sudo) tem
+     * euid 0 e pode adotar qualquer uid; um processo comum so pode
+     * devolver o euid ao proprio uid real. */
+    if (proc->euid == 0) {
+        proc->uid = (uid_t)uid;
+        proc->euid = (uid_t)uid;
+        return 0;
+    }
+    if ((uid_t)uid == proc->uid) {
+        proc->euid = (uid_t)uid;
+        return 0;
+    }
+    return -EPERM;
 }
 
 static long sys_lseek(uint64_t fd, uint64_t offset, uint64_t whence,
@@ -797,7 +835,7 @@ static long sys_mount(uint64_t source, uint64_t target, uint64_t fstype,
     (void)u4; (void)u5; (void)u6;
     struct process* proc = process_get_current();
     if (!proc || !source || !target) return -EFAULT;
-    if (proc->uid != 0) return -EPERM;
+    if (proc->euid != 0) return -EPERM;
     if (proc->user_mode &&
         (!is_valid_user_range((const void*)(uintptr_t)source, 1) ||
          !is_valid_user_range((const void*)(uintptr_t)target, 1)))
@@ -837,7 +875,7 @@ static long sys_umount(uint64_t target, uint64_t u2, uint64_t u3, uint64_t u4,
     (void)u2; (void)u3; (void)u4; (void)u5; (void)u6;
     struct process* proc = process_get_current();
     if (!proc) return -ESRCH;
-    if (proc->uid != 0) return -EPERM;
+    if (proc->euid != 0) return -EPERM;
     int result = (int)path_op(target, vfs_umount);
 #if TACH_FEATURE_BLOCK
     if (result == 0) (void)blk_sync_all();
@@ -1075,6 +1113,7 @@ void syscall_init(void) {
     syscall_register(SYS_MUNMAP, sys_munmap);
     syscall_register(SYS_GETPPID, sys_getppid);
     syscall_register(SYS_GETUID, sys_getuid);
+    syscall_register(SYS_SETUID, sys_setuid);
     syscall_register(SYS_LSEEK, sys_lseek);
     syscall_register(SYS_DUP, sys_dup);
     syscall_register(SYS_DUP2, sys_dup2);
@@ -1141,6 +1180,7 @@ const char* syscall_name(int num) {
         case SYS_MUNMAP: return "munmap";
         case SYS_GETPPID: return "getppid";
         case SYS_GETUID: return "getuid";
+        case SYS_SETUID: return "setuid";
         case SYS_LSEEK: return "lseek";
         case SYS_DUP: return "dup";
         case SYS_DUP2: return "dup2";
