@@ -6,7 +6,7 @@ typedef unsigned int uint32_t;
 typedef unsigned long long uint64_t;
 
 /* play arquivo.wav: envia o WAV para /dev/audio (o driver valida o
- * cabecalho e reproduz 16-bit 44.1 kHz stereo). play -b freq [ms]
+ * cabecalho e reproduz 16-bit 44.1 kHz stereo). play -b freq s]
  * dispara um beep no lugar do arquivo. */
 
 static unsigned char g_buf[4096];
@@ -54,6 +54,7 @@ int main(int argc, char** argv) {
             sent += frames;
         }
         close(audio);
+        puts_fd(1, "beep done\n");
         return 0;
     }
     int src = open(argv[1], 0 /* O_RDONLY */);

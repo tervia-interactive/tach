@@ -3,20 +3,29 @@
  *   - NAO ha ENTRY nem endereco fixo (o loader aplica base 0x70000000+);
  *   - .dynsym/.dynstr/.rel.dyn/.rela.dyn/.hash/.gnu.hash sao PRESERVADOS
  *     (sao a interface com dlsym — o user.ld dos binarios os descarta);
- *   - segments: text+rodata juntos (RX), dados em seguida (RW) — o
- *     loader marca escrita apenas nas paginas de PT_LOAD com PF_W.
+ *   - dois PT_LOAD separados, alinhados a pagina: text+rodata (RX) e
+ *     dados (RW); o loader marca escrita apenas em PT_LOAD com PF_W,
+ *     mantendo W^X (a versao de segmento unico saia RWE inteiro).
  */
 SECTIONS {
     . = 0;
-    .text     : { *(.text*) }
-    .rodata   : { *(.rodata*) }
-    .dynsym   : { *(.dynsym) }
-    .dynstr   : { *(.dynstr) }
-    .rel.dyn  : { *(.rel.dyn) }
-    .rela.dyn : { *(.rela.dyn) }
-    .hash     : { *(.hash) }
-    .gnu.hash : { *(.gnu.hash) }
-    .data     : { *(.data*) }
-    .bss      : { *(.bss*) *(COMMON) }
+    .text     : {} :text
+    .rodata   : {} :text
+    .dynsym   : {} :text
+    .dynstr   : {} :text
+    .rel.dyn  : {} :text
+    .rela.dyn : {} :text
+    .hash     : {} :text
+    .gnu.hash : {} :text
+    . = ALIGN(0x1000);
+    .data     : {} :data
+    .dynamic  : {} :dynamic
+    .bss      : {} :data
     /DISCARD/ : { *(.comment) *(.eh_frame) *(.note.*) }
+}
+
+PHDRS {
+    text PT_LOAD FLAGS(5);   /* R+X */
+    data PT_LOAD FLAGS(6);   /* R+W */
+    dynamic PT_DYNAMIC;
 }
