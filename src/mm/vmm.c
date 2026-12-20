@@ -73,6 +73,8 @@ void vmm_init(void) {
         g_current_context[cpu] = &g_kernel_context;
 }
 
+uintptr_t vmm_dynamic_base(void) { return VMM_DYNAMIC_BASE; }
+
 struct vmm_context* vmm_kernel_context(void) {
     return &g_kernel_context;
 }
@@ -243,7 +245,30 @@ int vmm_map_allocated(struct vmm_context* context, void* virtual_address,
                       uint32_t flags, phys_addr_t* physical_out) {
     phys_addr_t physical = pmm_alloc_frame();
     if (!physical) {
-        return -ENOMEM;
+        /* PMM seco: antes de falhar, tenta reclamar uma pagina anonima
+         * para o swap (se um dispositivo de swap foi registrado). O
+         * conteudo volta por fault — swap_reclaim_page ja fez o
+         * swap-out e registrou o slot. Vitima: o contexto do processo
+         * ATUAL (heap anonimo); o contexto do kernel nunca e' vitima —
+         * suas paginas nao tem como voltar por fault de usuario. */
+        extern int swap_available(void);
+        extern int swap_reclaim_page(struct vmm_context* ctx);
+        extern struct vmm_context* vmm_kernel_context(void);
+        if (swap_available()) {
+            struct process* current = process_get_current();
+            struct vmm_context* victim =
+                current && current->mm ? current->mm : context;
+            if (victim == vmm_kernel_context()) return -ENOMEM;
+            int slot = swap_reclaim_page(victim);
+            if (slot < 0) {
+                /* nada reclamaavel: e' memoria genuinamente cheia */
+                return -ENOMEM;
+            }
+            physical = pmm_alloc_frame();
+            if (!physical) return -ENOMEM;
+        } else {
+            return -ENOMEM;
+        }
     }
     memset((void*)(uintptr_t)physical, 0, PAGE_SIZE);
     int result = vmm_map(context, virtual_address, physical, flags);
@@ -286,6 +311,33 @@ int vmm_unmap(struct vmm_context* context, void* virtual_address) {
         slot->mappings[i] = slot->mappings[--slot->mapping_count];
         return 0;
     }
+    return 0;
+}
+
+/* Guard page: (re)registrar um slot existente com flags sem PRESENT e
+ * phys=0 — usado por vmm_map_guard_page (mm/swap.c) depois do unmap do
+ * PTE real. A entrada enxerga vmm_is_guard_page e o resolve devolve 0. */
+int vmm_mark_guard(struct vmm_context* context, void* virtual_address) {
+    if (!context || !virtual_address ||
+        ((uintptr_t)virtual_address & (PAGE_SIZE - 1))) {
+        return -EINVAL;
+    }
+    struct vmm_slot* slot = slot_for(context);
+    if (!slot) return -ENOENT;
+    for (size_t i = 0; i < slot->mapping_count; i++) {
+        if (slot->mappings[i].virt == (uintptr_t)virtual_address) {
+            slot->mappings[i].phys = 0;
+            slot->mappings[i].owned = false;
+            slot->mappings[i].flags = VMM_USER;
+            return 0;
+        }
+    }
+    if (slot->mapping_count >= VMM_MAX_MAPPINGS) return -ENOSPC;
+    struct vmm_mapping* mapping = &slot->mappings[slot->mapping_count++];
+    mapping->virt = (uintptr_t)virtual_address;
+    mapping->phys = 0;
+    mapping->flags = VMM_USER;
+    mapping->owned = false;
     return 0;
 }
 
@@ -414,6 +466,39 @@ int vmm_handle_fault(uintptr_t address, int is_write) {
             return break_cow(process->mm, page);
         if (is_write && !(flags & VMM_WRITABLE)) return -EACCES;
         return 0;
+    }
+
+    /* Guard pages ficam nao-presente: qualquer acesso e' overflow real e
+     * nunca deve ser satisfeito crescendo o stack por cima dela. */
+    {
+        extern bool vmm_is_guard_page(struct vmm_context* ctx, void* virt);
+        if (vmm_is_guard_page(process->mm, (void*)page)) return -EACCES;
+    }
+
+    /* Pagina que foi trocada para o swap: traz de volta primeiro. */
+    {
+        extern int swap_find_tracked(uintptr_t vaddr);
+        extern int swap_in(int slot, phys_addr_t page);
+        extern int swap_track(uintptr_t vaddr, int slot);
+        int slot = swap_find_tracked(page);
+        if (slot >= 0) {
+            int result = vmm_map_allocated(process->mm, (void*)page,
+                                           VMM_USER | VMM_WRITABLE, NULL);
+            if (result < 0) {
+                /* sem frame agora: devolve o rastreio — o conteudo
+                 * continua no slot e o proximo fault tenta de novo */
+                (void)swap_track(page, slot);
+                return result;
+            }
+            phys_addr_t fresh = vmm_resolve(process->mm, (void*)page)
+                                 & ~(phys_addr_t)(PAGE_SIZE - 1);
+            if (swap_in(slot, fresh) < 0) {
+                vmm_unmap(process->mm, (void*)page);
+                (void)swap_track(page, slot);
+                return -EIO;
+            }
+            return 0;
+        }
     }
 
     uintptr_t stack_limit = process->user_stack_top - PROCESS_USER_STACK_MAX;

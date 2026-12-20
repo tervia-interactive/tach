@@ -235,6 +235,8 @@ struct process* process_create(const char* name) {
 #endif
     proc->uid = 0;
     proc->gid = 0;
+    proc->euid = 0;
+    proc->egid = 0;
     proc->refcount = 1;
     proc->cwd[0] = '/'; /* memset acima ja zerou o resto */
     process_attach_stdio(proc);
@@ -395,6 +397,8 @@ struct process* process_fork(struct process* parent) {
     child->ppid = parent->pid;
     child->uid = parent->uid;
     child->gid = parent->gid;
+    child->euid = parent->euid;
+    child->egid = parent->egid;
     child->entry_point = parent->entry_point;
     child->entry_arg = parent->entry_arg;
     child->user_mode = parent->user_mode;
@@ -430,6 +434,11 @@ int process_exec_image_args(struct process* process, const void* image,
     struct process loader = *process;
     loader.mm = new_context;
     loader.entry_point = NULL;
+    /* ASLR: um offset aleatorio por exec (seguranca.c). elf_load soma-o
+     * ao ELF_DYN_BASE de imagens ET_DYN; loader_dyn usa o mesmo valor
+     * para espalhar as DSOs — o bias e' do processo, nao da chamada. */
+    extern uintptr_t security_aslr_base(uintptr_t original);
+    loader.aslr_bias = security_aslr_base(0) & ~(uintptr_t)(PAGE_SIZE - 1);
     int result = elf_load(image, size, &loader);
     if (result < 0) {
         vmm_destroy_context(new_context);
@@ -448,6 +457,19 @@ int process_exec_image_args(struct process* process, const void* image,
     if (result < 0) {
         vmm_destroy_context(new_context);
         return result;
+    }
+    process->aslr_bias = loader.aslr_bias;
+    /* Guard page no FUNDO da regiao maxima do stack (8 MiB abaixo do
+     * topo, mais uma pagina): o stack continua crescendo uma pagina por
+     * fault (vmm_handle_fault) ate o limite — e um acesso abaixo do
+     * limite, ou um pulo grande para tras (recursao solta, ponteiro
+     * selvagem), bate na guard page e vira SIGSEGV em vez de mapear
+     * silenciosamente memoria que nao e' do stack. */
+    {
+        extern int vmm_map_guard_page(struct vmm_context* ctx, void* virt);
+        uintptr_t stack_limit = stack_top - PROCESS_USER_STACK_MAX;
+        (void)vmm_map_guard_page(new_context,
+                                  (void*)(stack_limit - PAGE_SIZE));
     }
     if (argc > 16) {
         vmm_destroy_context(new_context);
