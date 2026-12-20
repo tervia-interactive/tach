@@ -69,6 +69,7 @@ pid_t waitpid(pid_t pid, int* status, int options) {
 pid_t getpid(void) { return (pid_t)raw_syscall(SYS_GETPID, 0, 0, 0, 0, 0, 0); }
 pid_t getppid(void) { return (pid_t)raw_syscall(SYS_GETPPID, 0, 0, 0, 0, 0, 0); }
 uid_t getuid(void) { return (uid_t)raw_syscall(SYS_GETUID, 0, 0, 0, 0, 0, 0); }
+int setuid(uid_t uid) { return (int)raw_syscall(SYS_SETUID, (long)uid, 0, 0, 0, 0, 0); }
 int pipe(int fds[2]) { return (int)raw_syscall(SYS_PIPE, (long)fds, 0, 0, 0, 0, 0); }
 int dup(int fd) { return (int)raw_syscall(SYS_DUP, fd, 0, 0, 0, 0, 0); }
 int dup2(int old_fd, int new_fd) {

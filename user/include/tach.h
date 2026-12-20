@@ -27,6 +27,7 @@ typedef long off_t;
 #define SYS_LSEEK 19
 #define SYS_GETPID 20
 #define SYS_GETUID 24
+#define SYS_SETUID 23
 #define SYS_SIGACTION 27
 #define SYS_KILL 37
 #define SYS_DUP 41
@@ -252,6 +253,7 @@ pid_t waitpid(pid_t pid, int* status, int options);
 pid_t getpid(void);
 pid_t getppid(void);
 uid_t getuid(void);
+int setuid(uid_t uid);
 int pipe(int fds[2]);
 int dup(int fd);
 int dup2(int old_fd, int new_fd);
@@ -294,5 +296,22 @@ char* strstr(const char* haystack, const char* needle);
 char* strdup(const char* text);
 int atoi(const char* text);
 void puts_fd(int fd, const char* text);
+
+/* ---- linker dinamico (SYS_DLOPEN/DLSYM/DLCLOSE, kernel loader_dyn.c) ---- */
+#ifndef RTLD_LAZY
+#define RTLD_LAZY 1
+#endif
+#ifndef RTLD_NOW
+#define RTLD_NOW  2
+#endif
+void* dlopen(const char* name, int flags);
+void* dlsym(void* handle, const char* symbol);
+int dlclose(void* handle);
+
+/* ---- autenticacao (/etc/passwd, libc/passwd.c) ---- */
+int auth_login(const char* user, const char* password);
+int auth_user_info(const char* user, long* uid, long* gid,
+                   char* home, size_t home_capacity,
+                   char* shell, size_t shell_capacity);
 
 #endif
