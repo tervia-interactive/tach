@@ -16,6 +16,19 @@ header_start:
 .long header_end - header_start                         # header length
 .long -(0xE85250D6 + 0 + (header_end - header_start))   # checksum
 
+# Framebuffer request tag (desktop profile): asks GRUB for a linear
+# 1024x768x32 framebuffer. Without this tag multiboot2 hands no video
+# mode and /dev/fb0 never appears (compositor needs it).
+#ifdef TACH_REQUEST_FRAMEBUFFER
+.align 8
+.short 5                    # type: framebuffer
+.short 0                    # flags
+.long 20                    # size
+.long 1024                  # width
+.long 768                   # height
+.long 32                    # depth
+#endif
+
 # Mandatory end tag - without this GRUB rejects the header as malformed.
 .align 8
 .short 0
