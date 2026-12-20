@@ -20,6 +20,12 @@
 #include <mm/vmm.h>
 #include <mm/pmm.h>
 #include <mm/kheap.h>
+#ifdef TACH_HOST_DEBUG
+extern int dprintf(int fd, const char* format, ...);
+#define TRACE(...) dprintf(2, __VA_ARGS__)
+#else
+#define TRACE(...)
+#endif
 
 #define DYN_MAX_LIBS 8
 #define DYN_MAX_SYMS 512
@@ -39,6 +45,8 @@
 #define DT_REL      17
 #define DT_RELSZ    18
 #define DT_RELENT   19
+#define DT_JMPREL   23
+#define DT_PLTRELSZ 2
 
 #define R_X86_64_RELATIVE    8
 #define R_386_RELATIVE      20
@@ -135,9 +143,8 @@ static int dyn_map_image(struct process* process, const void* data,
 
         uintptr_t start = base + (vaddr & ~(uintptr_t)(PAGE_SIZE - 1));
         uintptr_t end = base + vaddr + memsz;
-        for (uintptr_t page = start;
-             page < (end + PAGE_SIZE - 1) & ~(uintptr_t)(PAGE_SIZE - 1);
-             page += PAGE_SIZE) {
+        uintptr_t last = (end + PAGE_SIZE - 1) & ~(uintptr_t)(PAGE_SIZE - 1);
+        for (uintptr_t page = start; page < last; page += PAGE_SIZE) {
             if (vmm_resolve(process->mm, (void*)page)) continue;
             if (vmm_map_allocated(process->mm, (void*)page, flags, NULL) < 0)
                 return -ENOMEM;
@@ -158,8 +165,8 @@ static int dyn_map_image(struct process* process, const void* data,
 /* Read PT_DYNAMIC into tag/value pairs (virtual addresses relative to
  * the image start). */
 struct dyn_dynamic {
-    uintptr_t strtab, symtab, rela, rel;
-    size_t strsz, relasz, relaent, relsz, relent, syment;
+    uintptr_t strtab, symtab, rela, rel, jmprel;
+    size_t strsz, relasz, relaent, relsz, relent, syment, pltrelsz;
 };
 
 static int dyn_read_dynamic(const uint8_t* data, size_t size,
@@ -190,6 +197,8 @@ static int dyn_read_dynamic(const uint8_t* data, size_t size,
             case DT_REL: out->rel = (uintptr_t)val; break;
             case DT_RELSZ: out->relsz = (size_t)val; break;
             case DT_RELENT: out->relent = (size_t)val; break;
+            case DT_JMPREL: out->jmprel = (uintptr_t)val; break;
+            case DT_PLTRELSZ: out->pltrelsz = (size_t)val; break;
             default: break;
             }
         }
@@ -198,45 +207,127 @@ static int dyn_read_dynamic(const uint8_t* data, size_t size,
     return -ENOEXEC;
 }
 
+/* Copy `length` bytes from a user image address (base-relative) into a
+ * kernel buffer, page by page through the physical alias. NULL on a
+ * page that does not resolve. */
+static int dyn_copy_user_bytes(struct process* process, uintptr_t address,
+                               void* destination, size_t length) {
+    uint8_t* out = (uint8_t*)destination;
+    while (length) {
+        phys_addr_t phys = vmm_resolve(process->mm,
+            (void*)(address & ~(uintptr_t)(PAGE_SIZE - 1)));
+        if (!phys) return -EFAULT;
+        const uint8_t* page = (const uint8_t*)(uintptr_t)phys +
+            (address & (PAGE_SIZE - 1));
+        size_t chunk = PAGE_SIZE - (address & (PAGE_SIZE - 1));
+        if (chunk > length) chunk = length;
+        memcpy(out, page, chunk);
+        out += chunk;
+        address += chunk;
+        length -= chunk;
+    }
+    return 0;
+}
+
+/* Read one 16/32/64-bit value from a user image address through the
+ * physical alias. */
+static uint64_t dyn_read_user_word(struct process* process,
+                                   uintptr_t address, int width) {
+    uint8_t raw[8];
+    if (dyn_copy_user_bytes(process, address, raw, (size_t)width) < 0)
+        return 0;
+    uint64_t value = 0;
+    for (int i = 0; i < width; i++) value |= (uint64_t)raw[i] << (8 * i);
+    return value;
+}
+
 /* Apply relocations. Values are read through the user mapping using
- * kernel aliases of the same pages (resolve via vmm_resolve). */
+ * kernel aliases of the same pages (resolve via vmm_resolve). Two
+ * flavors: RELA (x86_64: offset, info, addend) and REL (i386: offset,
+ * info, value in place). Only relative relocs are handled — the DSO is
+ * self-contained (built with -fPIC against no external symbols), so
+ * R_*_RELATIVE (plus the JMPREL table it feeds) is the whole story. */
+static int dyn_relocate_slot(struct process* process, uintptr_t target,
+                             uintptr_t value) {
+    phys_addr_t phys = vmm_resolve(process->mm,
+        (void*)(target & ~(uintptr_t)(PAGE_SIZE - 1)));
+    if (!phys) return -EFAULT;
+    uint8_t* slot = (uint8_t*)(uintptr_t)
+        (phys + (target & (PAGE_SIZE - 1)));
+    if (sizeof(void*) == 8)
+        *(uint64_t*)slot = (uint64_t)value;
+    else
+        *(uint32_t*)slot = (uint32_t)value;
+    return 0;
+}
+
 static int dyn_apply_relocations(struct process* process, uintptr_t base,
                                   const struct dyn_dynamic* dyn) {
-    /* RELA (x86_64 style) */
+    /* RELA (x86_64): .rela.dyn (R_X86_64_RELATIVE) e .rela.plt/JMPREL. */
     if (dyn->rela && dyn->relaent == 24) {
         for (size_t off = 0; off + 24 <= dyn->relasz; off += 24) {
-            /* the RELA table itself sits inside the mapped image */
-            const uint8_t* e = (const uint8_t*)
-                (base + dyn->rela + off);   /* kernel alias: image mapped */
-            uint64_t r_offset = elf64(e);
-            uint64_t r_addend = elf64(e + 16);
-            (void)r_offset; (void)r_addend;
-            /* relocations are applied via the alias below */
+            uint64_t r_offset = dyn_read_user_word(process,
+                base + dyn->rela + off, 8);
+            uint64_t r_info = dyn_read_user_word(process,
+                base + dyn->rela + off + 8, 8);
+            uint64_t r_addend = dyn_read_user_word(process,
+                base + dyn->rela + off + 16, 8);
+            uint32_t rtype = (uint32_t)(r_info & 0xFFFFFFFFu);
+            if (rtype == R_X86_64_RELATIVE) {
+                int r = dyn_relocate_slot(process, base + (uintptr_t)r_offset,
+                                           base + (uintptr_t)r_addend);
+                if (r < 0) return r;
+            }
+            /* Outros tipos (GLOB_DAT/COPY/etc.) nao existem numa DSO
+             * fechada; ignorar silenciosamente mantem o load vivo. */
         }
     }
-    /* REL (i386 style): in-place patch of the loaded image */
+    /* JMPREL (.rela.plt): mesma forma RELA; numa DSO sem simbolos
+     * externos os alvos viram R_X86_64_RELATIVE com o addend correto. */
+    if (dyn->jmprel && dyn->pltrelsz && dyn->relaent == 24) {
+        for (size_t off = 0; off + 24 <= dyn->pltrelsz; off += 24) {
+            uint64_t r_offset = dyn_read_user_word(process,
+                base + dyn->jmprel + off, 8);
+            uint64_t r_info = dyn_read_user_word(process,
+                base + dyn->jmprel + off + 8, 8);
+            uint64_t r_addend = dyn_read_user_word(process,
+                base + dyn->jmprel + off + 16, 8);
+            uint32_t rtype = (uint32_t)(r_info & 0xFFFFFFFFu);
+            if (rtype == R_X86_64_RELATIVE) {
+                int r = dyn_relocate_slot(process, base + (uintptr_t)r_offset,
+                                           base + (uintptr_t)r_addend);
+                if (r < 0) return r;
+            }
+        }
+    }
+    /* REL (i386): in-place patch of the loaded image. */
     if (dyn->rel && dyn->relent == 8) {
         for (size_t off = 0; off + 8 <= dyn->relsz; off += 8) {
-            const uint8_t* e = (const uint8_t*)(base + dyn->rel + off);
-            uint32_t r_offset = elf32(e);
-            uint32_t r_info = elf32(e + 4);
+            uint32_t r_offset = (uint32_t)dyn_read_user_word(process,
+                base + dyn->rel + off, 4);
+            uint32_t r_info = (uint32_t)dyn_read_user_word(process,
+                base + dyn->rel + off + 4, 4);
             uint32_t rtype = r_info & 0xFFu;
-            uintptr_t target = base + r_offset;
-            phys_addr_t phys = vmm_resolve(process->mm,
-                (void*)(target & ~(uintptr_t)(PAGE_SIZE - 1)));
-            if (!phys) continue;
-            uint8_t* slot = (uint8_t*)(uintptr_t)
-                (phys + (target & (PAGE_SIZE - 1)));
-            if (rtype == R_386_RELATIVE)
+            if (rtype == R_386_RELATIVE) {
+                uintptr_t target = base + r_offset;
+                phys_addr_t phys = vmm_resolve(process->mm,
+                    (void*)(target & ~(uintptr_t)(PAGE_SIZE - 1)));
+                if (!phys) continue;
+                uint8_t* slot = (uint8_t*)(uintptr_t)
+                    (phys + (target & (PAGE_SIZE - 1)));
                 *(uint32_t*)slot = (uint32_t)(base + *(uint32_t*)slot);
+            }
         }
     }
     return 0;
 }
 
-/* Build the export table from .dynsym (symbols with a value). */
-static int dyn_build_symbols(struct dyn_lib* lib, uintptr_t base,
-                              const struct dyn_dynamic* dyn) {
+/* Build the export table from .dynsym (symbols with a value). Symbol
+ * names are COPIED into kernel memory: the user mapping they point
+ * into can be replaced by a later dlopen on the same slot, and dlsym
+ * must stay valid for the lifetime of the handle. */
+static int dyn_build_symbols(struct process* process, struct dyn_lib* lib,
+                             uintptr_t base, const struct dyn_dynamic* dyn) {
     if (!dyn->symtab || !dyn->strtab || !dyn->strsz) return 0;
     size_t syment = dyn->syment ? dyn->syment : 16;
     size_t count = 0;
@@ -244,15 +335,27 @@ static int dyn_build_symbols(struct dyn_lib* lib, uintptr_t base,
         count = (dyn->strtab - dyn->symtab) / syment;
     if (count > DYN_MAX_SYMS) count = DYN_MAX_SYMS;
     for (size_t i = 0; i < count; i++) {
-        /* read through the kernel alias of the mapped image */
-        const uint8_t* sym = (const uint8_t*)(base + dyn->symtab + i * syment);
-        uint32_t name_off = elf32(sym);
+        uint32_t name_off = (uint32_t)dyn_read_user_word(process,
+            base + dyn->symtab + i * syment, 4);
         if (!name_off || name_off >= dyn->strsz) continue;
-        uintptr_t value = *(uintptr_t*)(sym + (sizeof(void*) == 8 ? 8 : 4));
+        uintptr_t value = (uintptr_t)dyn_read_user_word(process,
+            base + dyn->symtab + i * syment + (sizeof(void*) == 8 ? 8 : 4),
+            (int)sizeof(void*));
         if (!value) continue;                          /* undefined */
         if (lib->sym_count >= DYN_MAX_SYMS) break;
-        lib->syms[lib->sym_count].name =
-            (const char*)(base + dyn->strtab + name_off);
+
+        /* copy the name out of the user image into kernel memory */
+        char name[64];
+        size_t room = dyn->strsz - name_off;
+        if (room > sizeof(name) - 1) room = sizeof(name) - 1;
+        if (dyn_copy_user_bytes(process, base + dyn->strtab + name_off,
+                                name, room) < 0) continue;
+        name[room] = '\0';
+        char* owned = kmalloc(strlen(name) + 1);
+        if (!owned) return -ENOMEM;
+        strcpy(owned, name);
+
+        lib->syms[lib->sym_count].name = owned;
         lib->syms[lib->sym_count].addr = (void*)(base + value);
         lib->sym_count++;
     }
@@ -292,7 +395,11 @@ void* dlopen(const char* name, int flags) {
     for (int i = 0; i < DYN_MAX_LIBS; i++)
         if (!table[i].loaded) { slot = i; break; }
     if (slot < 0) return NULL;
-    uintptr_t base = DYN_LOAD_BASE + (uintptr_t)slot * DYN_LOAD_GAP;
+    /* ASLR das DSOs: o bias do processo desloca a regiao inteira em
+     * passos de 16 MiB (bits 24-25), mantendo o espaçamento entre slots
+     * — dois dlopen no mesmo processo nunca colidem. */
+    uintptr_t jitter = ((process->aslr_bias >> 24) & 3u) * DYN_LOAD_GAP;
+    uintptr_t base = DYN_LOAD_BASE + jitter + (uintptr_t)slot * DYN_LOAD_GAP;
     if (dyn_map_image(process, image, size, &elf, base) < 0) return NULL;
 
     struct dyn_lib* lib = &table[slot];
@@ -304,13 +411,8 @@ void* dlopen(const char* name, int flags) {
 
     struct dyn_dynamic dyn;
     if (dyn_read_dynamic((const uint8_t*)image, size, &elf, &dyn) == 0) {
-        struct dyn_dynamic local = dyn;
-        local.strtab += base;
-        local.symtab += base;
-        local.rela += base;
-        local.rel += base;
         (void)dyn_apply_relocations(process, base, &dyn);
-        (void)dyn_build_symbols(lib, base, &local);
+        (void)dyn_build_symbols(process, lib, base, &dyn);
     }
     klog_info("dl", "%s loaded at %#x (%u symbols)", name,
               (unsigned)base, (unsigned)lib->sym_count);
@@ -333,6 +435,13 @@ int dlclose(void* handle) {
     if (!lib->loaded) return -1;
     if (lib->refcount) lib->refcount--;
     if (lib->refcount) return 0;
+    /* the copied symbol names belong to the table slot; give them back
+     * before the slot is reusable by the next dlopen */
+    for (size_t i = 0; i < lib->sym_count; i++) {
+        kfree((void*)lib->syms[i].name);
+        lib->syms[i].name = NULL;
+        lib->syms[i].addr = NULL;
+    }
     lib->loaded = false;                /* mapping stays; table slot freed */
     lib->sym_count = 0;
     return 0;

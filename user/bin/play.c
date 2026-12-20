@@ -31,10 +31,11 @@ int main(int argc, char** argv) {
         /* a beep e sintetizada pelo driver: escreve um pedido especial
          * "B:freq:ms" no /dev/mixer? nao - usamos ioctl textual do mixer
          * e simplesmente geramos a onda aqui para nao depender disso. */
-        size_t total = (size_t)((uint64_t)44100 * (uint32_t)ms / 1000);
+        /* 44100*ms/1000 == 441*ms/10: aritmetica 32-bit (i686 nao tem
+         * divisao 64-bit sem libgcc — mantemos o userland sem -lgcc). */
+        size_t total = (size_t)(441u * (uint32_t)ms / 10u);
         size_t period = 44100u / (uint32_t)(freq ? freq : 440);
         if (period == 0) period = 1;
-        static int16_t frame[2];
         size_t sent = 0;
         while (sent < total) {
             size_t frames = total - sent;

@@ -3,6 +3,7 @@
 #include <hal/paging.h>
 #include <mm/pmm.h>
 #include <mm/vmm.h>
+#include <mm/kheap.h>
 #include <proc/process.h>
 
 #define CHECK(expression) do { if (!(expression)) return __LINE__; } while (0)
@@ -72,10 +73,25 @@ int arch_paging_unmap(void* root, uintptr_t virtual_address) {
 struct process* process_get_current(void) { return &g_process; }
 uint32_t hal_smp_current_cpu(void) { return 0; }
 
+/* kheap arena para o swap.c/blk.c reais (sem swap registrado: as
+ * chamadas de reclaim ficam dormentes — swap_available() == false). */
+static uint8_t g_kheap_arena[64 * 1024] __attribute__((aligned(16)));
+static bool g_kheap_used;
+void* pmm_alloc_pages(size_t count) {
+    if (g_kheap_used || count * PAGE_SIZE > sizeof(g_kheap_arena)) return NULL;
+    g_kheap_used = true;
+    return g_kheap_arena;
+}
+void pmm_free_pages(void* pages, size_t count) {
+    (void)count;
+    if (pages == g_kheap_arena) g_kheap_used = false;
+}
+
 int main(void) {
     memset(g_frame_used, 0, sizeof(g_frame_used));
     memset(g_frame_refs, 0, sizeof(g_frame_refs));
     memset(&g_process, 0, sizeof(g_process));
+    kheap_init(g_kheap_arena, sizeof(g_kheap_arena));
     vmm_init();
     struct vmm_context* context = vmm_create_context();
     CHECK(context != NULL);
@@ -92,6 +108,16 @@ int main(void) {
     CHECK(vmm_resolve(context, (void*)stack_page) != 0);
     CHECK(vmm_handle_fault(stack_page - 2 * PAGE_SIZE, 1) == -EFAULT);
 
+    /* Guard page abaixo do stack: acesso nela e' recusado mesmo sendo
+     * exatamente uma pagina abaixo do fundo (crescimento normal). */
+    {
+        extern int vmm_map_guard_page(struct vmm_context* ctx, void* virt);
+        CHECK(vmm_map_guard_page(context,
+              (void*)(g_process.user_stack_bottom - PAGE_SIZE)) == 0);
+        CHECK(vmm_handle_fault(g_process.user_stack_bottom - PAGE_SIZE,
+                               1) == -EACCES);
+    }
+
     uintptr_t heap_page = g_process.brk_start + PAGE_SIZE;
     CHECK(vmm_handle_fault(heap_page + 17, 1) == 0);
     const char message[] = "tach-vmm";
@@ -99,7 +125,7 @@ int main(void) {
                            sizeof(message)) == 0);
     char copy[sizeof(message)];
     CHECK(vmm_copy_from_user(copy, context, (void*)(heap_page + 17),
-                             sizeof(copy)) == 0);
+                            sizeof(copy)) == 0);
     CHECK(memcmp(copy, message, sizeof(message)) == 0);
 
     uintptr_t read_only = 0x30000000u;

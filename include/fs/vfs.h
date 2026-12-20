@@ -45,6 +45,11 @@ struct vnode {
     struct vnode_ops* ops;
     size_t refcount;
     size_t size;
+    /* Metadados dono/modo (initrd/tar): 0 = usar os defaults do VFS.
+     * uid/gid alimentam o setuid-bit do execve (TACH_S_ISUID). */
+    uint32_t owner_uid;
+    uint32_t owner_gid;
+    uint32_t mode_bits;     /* permissões (0777) | TACH_S_ISUID | TACH_S_ISGID */
     char path[128];
 };
 
@@ -140,6 +145,10 @@ int vfs_register_memfile(const char* path, const void* data, size_t size);
 /* Like vfs_register_memfile, but owns a heap copy of `data`: the caller's
  * buffer (bootloader/initrd memory) may be reused afterwards. */
 int vfs_register_memfile_copy(const char* path, const void* data, size_t size);
+/* Like vfs_register_memfile_copy, but records owner/mode from the archive
+ * header: stat reports them and execve honors TACH_S_ISUID/TACH_S_ISGID. */
+int vfs_register_memfile_meta(const char* path, const void* data, size_t size,
+                              uint32_t uid, uint32_t gid, uint32_t mode);
 int vfs_read_file(const char* path, const void** data, size_t* size);
 
 #endif /* _FS_VFS_H */

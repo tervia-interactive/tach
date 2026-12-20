@@ -9,6 +9,7 @@
  */
 #include <kernel/errno.h>
 #include <kernel/string.h>
+#include <kernel/percpu.h>
 #include <hal/smp.h>
 #include <kernel/spinlock.h>
 #include <mm/kheap.h>

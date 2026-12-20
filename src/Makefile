@@ -130,6 +130,10 @@ else
 	echo "set default=0" >> $(BUILD_DIR)/iso/boot/grub/grub.cfg
 	echo "" >> $(BUILD_DIR)/iso/boot/grub/grub.cfg
 	echo "menuentry \"tach\" {" >> $(BUILD_DIR)/iso/boot/grub/grub.cfg
+ifeq ($(PROFILE),desktop)
+	echo "  insmod all_video" >> $(BUILD_DIR)/iso/boot/grub/grub.cfg
+	echo "  set gfxmode=1024x768x32" >> $(BUILD_DIR)/iso/boot/grub/grub.cfg
+endif
 	echo "  $(if $(filter $(ARCH),x86_64),multiboot2,multiboot) /boot/tach.bin" >> $(BUILD_DIR)/iso/boot/grub/grub.cfg
 ifneq ($(strip $(INITRD)),)
 	@test -f "$(INITRD)" || { echo "ERROR: initrd not found: $(INITRD)"; exit 1; }
