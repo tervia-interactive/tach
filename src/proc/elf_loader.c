@@ -166,7 +166,13 @@ int elf_load(const void* data, size_t size, struct process* proc) {
     struct parsed_elf elf;
     int result = parse_header(data, size, &elf);
     if (result < 0) return result;
-    uintptr_t bias = elf.type == ELF_TYPE_DYN ? (uintptr_t)ELF_DYN_BASE : 0;
+    /* ASLR: imagens ET_DYN ganham o bias aleatorio do processo (sorteado
+     * uma vez por exec em process.c, entropia do timer, ate 64 MiB,
+     * alinhado a pagina). Estaticos (ET_EXEC) continuam em endereco fixo. */
+    uintptr_t bias = 0;
+    if (elf.type == ELF_TYPE_DYN)
+        bias = ((uintptr_t)ELF_DYN_BASE + proc->aslr_bias) &
+               ~(uintptr_t)(PAGE_SIZE - 1);
     uintptr_t loaded_pages[ELF_MAX_LOADED_PAGES];
     size_t loaded_count = 0;
     bool loadable = false;
