@@ -708,6 +708,23 @@ int vfs_register_memfile_copy(const char* path, const void* data, size_t size) {
     return result;
 }
 
+int vfs_register_memfile_meta(const char* path, const void* data, size_t size,
+                              uint32_t uid, uint32_t gid, uint32_t mode) {
+    /* registra com copia propria e depois grava os metadados do cabecalho
+     * do archive (dono + modo); stat os reporta e o execve honra o bit
+     * setuid (base do su/sudo). */
+    int result = vfs_register_memfile_copy(path, data, size);
+    if (result < 0) return result;
+    struct vnode* vnode = NULL;
+    for (size_t i = 0; i < g_memfile_count; i++)
+        if (strcmp(path, g_memfiles[i].path) == 0) { vnode = &g_memfiles[i]; break; }
+    if (!vnode) return -ENOENT;
+    vnode->owner_uid = uid;
+    vnode->owner_gid = gid;
+    vnode->mode_bits = mode & (0777u | TACH_S_ISUID | TACH_S_ISGID);
+    return 0;
+}
+
 int vfs_read_file(const char* path, const void** data, size_t* size) {
     if (!path || !data || !size) return -EINVAL;
     for (size_t i = 0; i < g_memfile_count; i++) {
@@ -763,6 +780,14 @@ int vfs_stat_vnode(struct vnode* vnode, struct tach_stat* info) {
             break;
     }
     info->st_mode |= permissions;
+    /* Metadados do archive (initrd): dono e modo reais do arquivo —
+     * inclusive o bit setuid, que o execve honra (su/sudo). */
+    if (vnode->mode_bits) {
+        info->st_mode &= ~(0777u | TACH_S_ISUID | TACH_S_ISGID);
+        info->st_mode |= vnode->mode_bits;
+    }
+    info->st_uid = vnode->owner_uid;
+    info->st_gid = vnode->owner_gid;
     if (!info->st_nlink) info->st_nlink = 1;
     info->st_ino = (uint32_t)((uintptr_t)vnode >> 4);
     if (vnode->type != VNODE_DIR) info->st_size = (uint64_t)vnode->size;
